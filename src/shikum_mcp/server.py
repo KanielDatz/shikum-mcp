@@ -120,15 +120,43 @@ def search_public_rights(query: str, category: str | None = None) -> dict[str, A
     לימודים, דיור, רכב, החזרי הוצאות) and returns public eligibility rules,
     required documents, and official shikum.mod.gov.il links.
     """
-    results = _get_rights_kb().search(query=query, category=category)
+    kb = _get_rights_kb()
+    results = kb.search(query=query, category=category)
     return {
         "disclaimer": DISCLAIMER_HE,
         "privacy_notice": "חיפוש זה מתבצע מקומית על מאגר זכויות פומבי בלבד ואינו שומר או שולח מידע רפואי.",
         "query": query,
         "category": category,
         "count": len(results),
+        "available_categories": kb.list_categories(),
         "results": results,
     }
+
+
+@mcp.tool()
+def list_public_rights_categories() -> dict[str, Any]:
+    """List all public rights categories available in the local SQLite FTS5 database.
+
+    Zero-PHI: returns only public category names and entry counts stored locally.
+    """
+    kb = _get_rights_kb()
+    counts = kb.category_counts()
+    return {
+        "disclaimer": DISCLAIMER_HE,
+        "privacy_notice": "קטגוריות זכויות פומביות בלבד מהמאגר המקומי — ללא מידע אישי או רפואי.",
+        "categories": kb.list_categories(),
+        "counts": counts,
+        "total_entries": sum(counts.values()),
+    }
+
+
+@mcp.tool()
+async def check_portal_selectors(url: str | None = None) -> dict[str, Any]:
+    """Read-only diagnostic: check which configured CSS/ARIA selectors match on the open portal page.
+
+    Never modifies form inputs, never attaches files, never clicks buttons, and never submits forms.
+    """
+    return await _get_browser().diagnose_selectors(url=url)
 
 
 def main() -> None:

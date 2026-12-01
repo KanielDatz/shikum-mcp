@@ -179,48 +179,148 @@ def _parse_date(text: str) -> str | None:
     return None
 
 
+_CURRENCY_SYM_RE = r'(?:₪|ש"ח|ש״ח|שח|ILS|NIS|\$|€)'
+_AMOUNT_NUM_RE = r"(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?![ \t]*%)"
+
+_INCL_VAT_RE = re.compile(r'כולל[ \t]*מע["״\']?מ|incl\.?[ \t]*vat', re.IGNORECASE)
+_VAT_ONLY_RE = re.compile(r'(?:מע["״\']?מ|\bvat\b|\btax\b)', re.IGNORECASE)
+_SUBTOTAL_RE = re.compile(
+    r'(?:לפני[ \t]*מע["״\']?מ|ללא[ \t]*מע["״\']?מ|סכום[ \t]*ביניים|סה["״\']?כ[ \t]*ביניים|'
+    r'ביניים|לפני[ \t]*הנחה|חייב[ \t]*במע["״\']?מ|פטור[ \t]*ממע["״\']?מ|'
+    r'\bsubtotal\b|sub[\- ]total|before[ \t]+(?:vat|tax)|excl\.?[ \t]*vat)',
+    re.IGNORECASE,
+)
+
+_TIER1_LABEL = (
+    r'(?:סה["״\']?כ[ \t]*לתשלום|סך[ \t]*הכל[ \t]*לתשלום|'
+    r'סה["״\']?כ[ \t]*כולל[ \t]*מע["״\']?מ|סך[ \t]*הכל[ \t]*כולל[ \t]*מע["״\']?מ|'
+    r'סכום[ \t]*לתשלום|יתרה[ \t]*לתשלום|שולם[ \t]*בפועל|לתשלום[ \t]*סופי|'
+    r'\bgrand[ \t]*total\b|\btotal[ \t]*(?:due|payable|to[ \t]*pay|incl\.?[ \t]*vat)\b|\bamount[ \t]*due\b)'
+)
+_TIER1_INLINE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        rf"{_TIER1_LABEL}[ \t]*[:\-]?[ \t]*{_CURRENCY_SYM_RE}?[ \t]*{_AMOUNT_NUM_RE}",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"{_AMOUNT_NUM_RE}[ \t]*{_CURRENCY_SYM_RE}[ \t]*{_TIER1_LABEL}",
+        re.IGNORECASE,
+    ),
+)
+_TIER1_LINE_RE = re.compile(_TIER1_LABEL, re.IGNORECASE)
+_TIER2_LINE_RE = re.compile(r'(?:סה["״\']?כ|סך[ \t]*הכל|לתשלום|\btotal\b)', re.IGNORECASE)
+_DATE_STRIP_RE = re.compile(
+    r"\b(?:\d{4}[./\-]\d{1,2}[./\-]\d{1,2}|\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\b"
+)
+_PERCENT_STRIP_RE = re.compile(r"\d+(?:\.\d+)?[ \t]*%")
+_CURRENCY_TAGGED_NUM_RE = re.compile(
+    rf"{_CURRENCY_SYM_RE}[ \t]*{_AMOUNT_NUM_RE}|{_AMOUNT_NUM_RE}[ \t]*{_CURRENCY_SYM_RE}",
+    re.IGNORECASE,
+)
+_PLAIN_NUM_RE = re.compile(rf"(?<![\d.,]){_AMOUNT_NUM_RE}")
+
+
+def _to_float(raw: str) -> float | None:
+    try:
+        return float(raw.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _is_vat_only_line(line: str) -> bool:
+    return bool(_VAT_ONLY_RE.search(line)) and not bool(_INCL_VAT_RE.search(line)) and "לתשלום" not in line
+
+
+def _is_subtotal_line(line: str) -> bool:
+    return bool(_SUBTOTAL_RE.search(line))
+
+
+def _extract_amounts_from_line(line: str) -> list[float]:
+    cleaned = _PERCENT_STRIP_RE.sub(" ", _DATE_STRIP_RE.sub(" ", line))
+    tagged: list[float] = []
+    for a, b in _CURRENCY_TAGGED_NUM_RE.findall(cleaned):
+        val = _to_float(a or b)
+        if val is not None:
+            tagged.append(val)
+    if tagged:
+        return tagged
+
+    plain: list[float] = []
+    for m in _PLAIN_NUM_RE.findall(cleaned):
+        val = _to_float(m)
+        if val is not None:
+            plain.append(val)
+    return plain
+
+
 def _parse_amount_and_currency(text: str) -> tuple[float | None, str]:
-    """Extract the total payable amount and currency from Hebrew/English receipt text."""
+    """Extract the final payable total amount and currency from Hebrew/English receipt text.
+
+    Avoids confusing VAT (מע"מ / VAT), subtotals (לפני מע"מ / ביניים / Subtotal),
+    or percentage rates (17%, 18%) with the final payable total, and supports
+    comma thousands separators (e.g. 1,250.00).
+    """
     currency = "ILS"
-    if "USD" in text.upper() or "$" in text:
-        if "₪" not in text and 'ש"ח' not in text and "ILS" not in text.upper():
+    has_ils = "₪" in text or 'ש"ח' in text or "ש״ח" in text or "ILS" in text.upper() or "NIS" in text.upper()
+    if not has_ils:
+        if "USD" in text.upper() or "$" in text:
             currency = "USD"
-    elif "EUR" in text.upper() or "€" in text:
-        if "₪" not in text and 'ש"ח' not in text and "ILS" not in text.upper():
+        elif "EUR" in text.upper() or "€" in text:
             currency = "EUR"
 
-    # High-priority total labels (Hebrew & English)
-    total_patterns = [
-        r'(?:סה"כ\s*לתשלום|סה״כ\s*לתשלום|סך\s*הכל\s*לתשלום|סה"כ|סה״כ|לתשלום|סכום\s*לתשלום|total\s*due|grand\s*total|total)\s*[:\-]?\s*(?:₪|ש"ח|ש״ח|ILS|NIS|\$|€)?\s*([\d,]+(?:\.\d{1,2})?)',
-        r'([\d,]+(?:\.\d{1,2})?)\s*(?:₪|ש"ח|ש״ח|ILS|NIS)\s*(?:סה"כ|סה״כ|לתשלום)',
-    ]
-    for pat in total_patterns:
-        matches = re.findall(pat, text, re.IGNORECASE)
-        if matches:
-            values = []
-            for m in matches:
-                try:
-                    values.append(float(m.replace(",", "")))
-                except ValueError:
-                    continue
-            if values:
-                return max(values), currency
+    # Tier 1a: Explicit final payable total (works even if PDF extracted onto a single line)
+    tier1_inline: list[float] = []
+    for pat in _TIER1_INLINE_PATTERNS:
+        for m in pat.findall(text):
+            val = _to_float(m)
+            if val is not None:
+                tier1_inline.append(val)
+    if tier1_inline:
+        return tier1_inline[-1], currency
 
-    # Fallback: largest currency-tagged number
-    currency_nums = re.findall(
-        r'(?:₪|ש"ח|ש״ח|ILS|NIS|\$|€)\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(?:₪|ש"ח|ש״ח|ILS|NIS)',
-        text,
-        re.IGNORECASE,
-    )
-    vals: list[float] = []
-    for a, b in currency_nums:
-        num = a or b
-        try:
-            vals.append(float(num.replace(",", "")))
-        except ValueError:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+    # Tier 1b: Line-level explicit final total (handles extra spacing/columns between label and amount)
+    tier1_lines: list[float] = []
+    for line in lines:
+        if _TIER1_LINE_RE.search(line) and not _is_subtotal_line(line):
+            vals = _extract_amounts_from_line(line)
+            if vals:
+                tier1_lines.append(vals[-1])
+    if tier1_lines:
+        return tier1_lines[-1], currency
+
+    # Tier 2: General total label on lines that are NOT VAT-only and NOT subtotal/pre-VAT/pre-discount
+    tier2_lines: list[float] = []
+    for line in lines:
+        if _is_vat_only_line(line) or _is_subtotal_line(line):
             continue
-    if vals:
-        return max(vals), currency
+        if _TIER2_LINE_RE.search(line):
+            vals = _extract_amounts_from_line(line)
+            if vals:
+                tier2_lines.append(vals[-1])
+    if tier2_lines:
+        return tier2_lines[-1], currency
+
+    # Tier 3: Fallback — largest currency-tagged amount on non-VAT, non-subtotal lines
+    non_vat_non_sub: list[float] = []
+    non_vat_any: list[float] = []
+    for line in lines:
+        if _is_vat_only_line(line):
+            continue
+        cleaned = _PERCENT_STRIP_RE.sub(" ", _DATE_STRIP_RE.sub(" ", line))
+        for a, b in _CURRENCY_TAGGED_NUM_RE.findall(cleaned):
+            val = _to_float(a or b)
+            if val is None:
+                continue
+            non_vat_any.append(val)
+            if not _is_subtotal_line(line):
+                non_vat_non_sub.append(val)
+
+    if non_vat_non_sub:
+        return max(non_vat_non_sub), currency
+    if non_vat_any:
+        return max(non_vat_any), currency
 
     return None, currency
 

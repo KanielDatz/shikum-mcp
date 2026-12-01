@@ -9,6 +9,7 @@ Non-negotiable guardrails enforced in code:
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -19,10 +20,32 @@ from shikum_mcp import DISCLAIMER_HE
 from shikum_mcp.selectors import (
     INQUIRY_URL,
     PERSONAL_AREA_URL,
+    PORTAL_BASE_URL,
     REIMBURSEMENT_URL,
     PortalSelectors,
     load_selectors,
 )
+
+# Text tokens that identify final submission buttons — NEVER clicked automatically.
+_SUBMIT_TEXT_DENYLIST: tuple[str, ...] = (
+    "אישור ושליחה",
+    "שליחה",
+    "שלח",
+    "הגש",
+)
+
+
+def _is_submit_like_element(info: dict[str, str]) -> bool:
+    """Return True if element metadata indicates a submit button (must never be clicked)."""
+    tag = info.get("tag", "").lower()
+    el_type = info.get("type", "").lower()
+    text = info.get("text", "").strip()
+    if el_type == "submit":
+        return True
+    if tag in {"button", "input"}:
+        if any(tok in text for tok in _SUBMIT_TEXT_DENYLIST):
+            return True
+    return False
 
 
 def _default_profile_dir() -> Path:
@@ -162,6 +185,66 @@ class ShikumBrowserManager:
             "disclaimer": DISCLAIMER_HE,
         }
 
+    async def _inspect_element(self, loc: Any) -> dict[str, str]:
+        """Inspect tag, ARIA attributes, type, and label text for a field element."""
+        raw = await loc.evaluate(
+            "el => ({"
+            "tag: (el.tagName || '').toLowerCase(), "
+            "role: (el.getAttribute && el.getAttribute('role') || '').toLowerCase(), "
+            "haspopup: (el.getAttribute && el.getAttribute('aria-haspopup') || '').toLowerCase(), "
+            "type: (el.getAttribute && el.getAttribute('type') || '').toLowerCase(), "
+            "text: (el.innerText || el.textContent || '').trim()"
+            "})"
+        )
+        if isinstance(raw, dict):
+            return {
+                "tag": str(raw.get("tag", "")).lower(),
+                "role": str(raw.get("role", "")).lower(),
+                "haspopup": str(raw.get("haspopup", "")).lower(),
+                "type": str(raw.get("type", "")).lower(),
+                "text": str(raw.get("text", "")),
+            }
+        return {"tag": str(raw).lower(), "role": "", "haspopup": "", "type": "", "text": ""}
+
+    async def _find_aria_option(self, page: Any, value: str) -> Any | None:
+        """Locate a visible option inside an open ARIA listbox / Angular Material overlay."""
+        quoted = json.dumps(value, ensure_ascii=False)
+        option_candidates = (
+            f"[role='option']:has-text({quoted})",
+            f"mat-option:has-text({quoted})",
+            f".mat-mdc-option:has-text({quoted})",
+            f"[role='listbox'] [role='option']:has-text({quoted})",
+            f"li[role='option']:has-text({quoted})",
+            f"[role='menuitem']:has-text({quoted})",
+        )
+        return await self._first_visible(page, option_candidates)
+
+    async def _select_aria_dropdown(self, page: Any, loc: Any, value: str, tag: str) -> bool:
+        """Select a value from a custom ARIA combobox / listbox / Angular Material dropdown.
+
+        Never presses Enter and never clicks submit buttons.
+        """
+        await loc.click()
+        option = await self._find_aria_option(page, value)
+        if option is not None:
+            await option.click()
+            return True
+
+        # Editable combobox / autocomplete (<input role="combobox">): type to filter options
+        if tag == "input":
+            await loc.fill(value)
+            option = await self._find_aria_option(page, value)
+            if option is not None:
+                await option.click()
+            return True
+
+        # Close unmatched custom popup cleanly without submitting (Escape only, NEVER Enter)
+        try:
+            await loc.press("Escape")
+        except Exception:
+            pass
+        return False
+
     async def _fill_field(
         self,
         page: Any,
@@ -175,15 +258,110 @@ class ShikumBrowserManager:
         if loc is None:
             missing.append(field_name)
             return
-        tag = await loc.evaluate("el => el.tagName.toLowerCase()")
+
+        info = await self._inspect_element(loc)
+        if _is_submit_like_element(info):
+            # Hard safety refusal: never click or interact with submit controls
+            missing.append(field_name)
+            return
+
+        tag = info["tag"]
+        role = info["role"]
+        haspopup = info["haspopup"]
+
         if tag == "select":
             try:
                 await loc.select_option(label=value)
             except Exception:
                 await loc.select_option(value=value)
-        else:
-            await loc.fill(value)
+            filled[field_name] = value
+            return
+
+        is_custom_dropdown = (
+            role in {"combobox", "listbox"}
+            or haspopup in {"listbox", "menu", "true"}
+            or tag in {"mat-select", "p-dropdown", "ng-select"}
+            or tag == "button"
+        )
+        if is_custom_dropdown:
+            selected = await self._select_aria_dropdown(page, loc, value, tag)
+            if selected:
+                filled[field_name] = value
+            else:
+                missing.append(field_name)
+            return
+
+        await loc.fill(value)
         filled[field_name] = value
+
+    async def diagnose_selectors(self, url: str | None = None) -> dict[str, Any]:
+        """Check which configured selectors match on the current open page (100% read-only).
+
+        Never modifies inputs, never attaches files, never clicks buttons, and never submits forms.
+        """
+        if url is not None and not url.startswith(PORTAL_BASE_URL):
+            raise ValueError(f"Only {PORTAL_BASE_URL} URLs are allowed for diagnostics: {url}")
+
+        page = await self._ensure_context()
+        if url is not None:
+            await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+
+        groups: dict[str, Any] = {}
+        matched_groups: list[str] = []
+        unmatched_groups: list[str] = []
+
+        for group_name, candidates in asdict(self.selectors).items():
+            matches: list[dict[str, Any]] = []
+            first_visible_selector: str | None = None
+            any_matched = False
+
+            for selector in candidates:
+                count = 0
+                visible = False
+                try:
+                    locator = page.locator(selector)
+                    count = int(await locator.count())
+                    if count > 0:
+                        visible = bool(await locator.first.is_visible())
+                except Exception:
+                    count = 0
+                    visible = False
+
+                if count > 0:
+                    any_matched = True
+                    if visible and first_visible_selector is None:
+                        first_visible_selector = selector
+
+                matches.append(
+                    {
+                        "selector": selector,
+                        "count": count,
+                        "visible": visible,
+                    }
+                )
+
+            groups[group_name] = {
+                "matched": any_matched,
+                "first_visible_selector": first_visible_selector,
+                "matches": matches,
+            }
+            if any_matched:
+                matched_groups.append(group_name)
+            else:
+                unmatched_groups.append(group_name)
+
+        return {
+            "page_url": page.url,
+            "read_only": True,
+            "submitted": False,
+            "logged_in": bool(groups.get("logged_in_indicators", {}).get("first_visible_selector")),
+            "summary": {
+                "matched_groups": matched_groups,
+                "unmatched_groups": unmatched_groups,
+            },
+            "groups": groups,
+            "disclaimer": DISCLAIMER_HE,
+        }
 
     async def prepare_reimbursement_draft(
         self,

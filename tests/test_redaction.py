@@ -43,3 +43,31 @@ def test_redact_unlabeled_valid_israeli_id_keeps_non_id_numbers():
     assert "[REDACTED_ID]" in res.redacted_text
     # 123456789 fails checksum so it is not falsely treated as an ID
     assert "123456789" in res.redacted_text
+
+
+def test_redact_hebrew_quotes_gershayim_and_07x_phone():
+    sample = (
+        'ת"ז: 01234-5678\n'
+        "ת״ז: 123456782\n"
+        "תיק נכה: NK-5544\n"
+        "רופאה: ד״ר שרה לוי\n"
+        "תאריך: 02/03/2026\n"
+        "טלפון מרפאה: 077-1234567\n"
+        'סה"כ לתשלום: 1,250.00 ₪\n'
+    )
+    res = redact_text(sample)
+    redacted = res.redacted_text
+
+    assert "01234-5678" not in redacted
+    assert "123456782" not in redacted
+    assert "NK-5544" not in redacted
+    assert "שרה לוי" not in redacted
+    assert "077-1234567" not in redacted
+
+    # Ensure redaction never crosses newlines or removes receipt essentials
+    assert "תאריך: 02/03/2026" in redacted
+    assert "1,250.00" in redacted
+    assert res.counts["israeli_id"] == 2
+    assert res.counts["case_number"] == 1
+    assert res.counts["doctor_name"] == 1
+    assert res.counts["phone"] == 1

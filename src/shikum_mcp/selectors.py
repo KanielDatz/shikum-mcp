@@ -50,6 +50,11 @@ class PortalSelectors:
     # Reimbursement form selectors (draft fill ONLY)
     reimbursement_category: tuple[str, ...] = (
         "select[name*='category' i]",
+        "mat-select[formcontrolname*='category' i]",
+        "mat-select[aria-label*='קטגוריה']",
+        "mat-select[aria-label*='סוג החזר']",
+        "[role='combobox'][aria-label*='קטגוריה']",
+        "[role='combobox'][aria-label*='סוג החזר']",
         "[aria-label*='קטגוריה']",
         "[aria-label*='סוג החזר']",
         "[data-testid='reimbursement-category']",
@@ -84,6 +89,11 @@ class PortalSelectors:
     )
     inquiry_category: tuple[str, ...] = (
         "select[name*='category' i]",
+        "mat-select[formcontrolname*='category' i]",
+        "mat-select[aria-label*='תחום']",
+        "mat-select[aria-label*='נושא פנייה']",
+        "[role='combobox'][aria-label*='תחום']",
+        "[role='combobox'][aria-label*='נושא פנייה']",
         "[aria-label*='תחום']",
         "[aria-label*='נושא פנייה']",
     )
@@ -129,25 +139,45 @@ def load_selectors() -> PortalSelectors:
 
 
 def run_inspector_cli(argv: list[str] | None = None) -> int:
-    """Launch Playwright codegen/inspector against the portal to map live selectors locally."""
+    """Launch Playwright codegen/inspector or run read-only selector diagnostics locally."""
     parser = argparse.ArgumentParser(
         prog="shikum-mcp-inspect",
-        description="Inspect and record CSS/ARIA selectors on shikum.mod.gov.il locally.",
+        description="Inspect, record, or diagnose CSS/ARIA selectors on shikum.mod.gov.il locally.",
     )
     parser.add_argument(
         "--url",
         default=PERSONAL_AREA_URL,
-        help="Portal URL to open in Playwright Inspector (default: personal area).",
+        help="Portal URL to open in Playwright Inspector or diagnose (default: personal area).",
     )
     parser.add_argument(
         "--dump-defaults",
         action="store_true",
         help="Print default selectors JSON to stdout and exit.",
     )
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="Open the local persistent Chromium profile and check which selectors match (read-only).",
+    )
     args = parser.parse_args(argv)
 
     if args.dump_defaults:
         print(json.dumps(asdict(load_selectors()), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.diagnose:
+        import asyncio
+        from shikum_mcp.browser import ShikumBrowserManager
+
+        async def _run_diag() -> dict:
+            mgr = ShikumBrowserManager()
+            try:
+                return await mgr.diagnose_selectors(url=args.url)
+            finally:
+                await mgr.close()
+
+        report = asyncio.run(_run_diag())
+        print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
 
     print(

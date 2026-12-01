@@ -41,24 +41,24 @@ class RedactionResult:
 
 # Patterns ordered from most specific (labeled fields) to generic identifiers.
 _LABELED_CASE_RE = re.compile(
-    r"(?P<label>(?:מס(?:פר|\'|\.)?\s*תיק|תיק\s*שיקום|תיק\s*מס(?:פר|\'|\.)?|case\s*(?:no|num|number|#)?)\s*[:\-]?\s*)"
+    r"(?P<label>(?:מס(?:פר|'|\.|\"|״)?[ \t]*תיק(?:[ \t]*שיקום)?|תיק[ \t]*שיקום|תיק[ \t]*נכה|תיק[ \t]*מס(?:פר|'|\.|\"|״)?|case[ \t]*(?:no|num|number|#)?)[ \t]*[:\-]?[ \t]*)"
     r"(?P<val>[A-Za-z0-9\-/]{4,16})",
     re.IGNORECASE,
 )
 
 _LABELED_ID_RE = re.compile(
-    r"(?P<label>(?:ת\.?ז\.?|תעודת\s*זהות|מספר\s*זהות|מ\.?ז\.?|ID(?:\s*No\.?)?)\s*[:\-]?\s*)"
+    r"(?P<label>(?:ת[\.\"״']?ז\.?|תעודת[ \t]*זהות|מספר[ \t]*זהות|מ[\.\"״']?ז\.?|ID(?:[ \t]*No\.?)?)[ \t]*[:\-]?[ \t]*)"
     r"(?P<val>\d[\d\-]{4,10}\d)",
     re.IGNORECASE,
 )
 
 _DOCTOR_NAME_RE = re.compile(
-    r"(?P<title>(?:ד\"ר|ד׳ר|ד''ר|דר\.|פרופ['׳\"]?|פרופסור|Dr\.?|Prof\.?)\s+)"
-    r"(?P<name>[א-תA-Za-z][א-תA-Za-z'\"\-]{1,20}(?:\s+[א-תA-Za-z][א-תA-Za-z'\"\-]{1,20}){0,2})",
+    r"(?P<title>(?:ד\"ר|ד״ר|ד׳ר|ד''ר|דר\.|פרופ['׳\"״]?|פרופסור|Dr\.?|Prof\.?)[ \t]+)"
+    r"(?P<name>[א-תA-Za-z][א-תA-Za-z'\"״\-]{1,20}(?:[ \t]+[א-תA-Za-z][א-תA-Za-z'\"״\-]{1,20}){0,2})",
 )
 
 _PHONE_RE = re.compile(
-    r"(?<!\d)(?:\+?972[\-\s]?|0)(?:5\d|[23489])[\-\s]?\d{3}[\-\s]?\d{4}(?!\d)"
+    r"(?<!\d)(?:\+?972[\- ]?|0)(?:5\d|7\d|[23489])[\- ]?\d{3}[\- ]?\d{4}(?!\d)"
 )
 
 _EMAIL_RE = re.compile(
@@ -66,7 +66,7 @@ _EMAIL_RE = re.compile(
 )
 
 _CREDIT_CARD_RE = re.compile(
-    r"(?<!\d)(?:\d{4}[\-\s]){3}\d{4}(?!\d)"
+    r"(?<!\d)(?:\d{4}[\- ]){3}\d{4}(?!\d)"
 )
 
 _STANDALONE_9DIGIT_RE = re.compile(r"(?<!\d)(\d{9})(?!\d)")

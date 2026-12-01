@@ -37,109 +37,304 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         title="ימי הבראה וחמי מרפא במלונות",
         category="הבראה",
         summary=(
-            "זכאות לימי הבראה או חמי מרפא בבתי מלון מוסדרים בישראל דרך חברות התיירות "
-            "הזכייניות (אשת טורס והשטיח המעופף), בהתאם לכללי אגף השיקום."
+            "זכאות לימי הבראה במלונות מוסדרים בישראל דרך חברות התיירות הזכייניות "
+            "(כגון אשת טורס והשטיח המעופף), בהתאם למכסת הימים השנתית הכללית באגף השיקום."
         ),
         eligibility_criteria=(
-            "נקבע בהתאם לטווח אחוזי הנכות המוכרים ולסוג הזכאות הפומבי (הבראה שנתית, "
-            "חמי מרפא במלון/מחוץ למלון, או זכאויות מיוחדות לפי הנחיות האגף). "
-            "יש לוודא זכאות שנתית מעודכנת באזור האישי."
+            "נקבע בהתאם לטווח אחוזי הנכות המוכרים ולכללי ההבראה הפומביים של אגף השיקום "
+            "(כולל אפשרויות מימוש שנתיות ומלווה במקרים מוגדרים). יש לוודא יתרת ימים באזור האישי."
         ),
-        required_documents="הזמנה דרך חברת התיירות הזכיינית לפי יתרת הימים באזור האישי.",
+        required_documents="הזמנה דרך חברת התיירות הזכיינית לפי יתרת הימים המעודכנת באזור האישי.",
         official_url="https://shikum.mod.gov.il/benefits/convalescence",
+    ),
+    PublicRightEntry(
+        slug="hot-springs-treatments",
+        title="חמי מרפא (במלון ומחוץ למלון)",
+        category="הבראה",
+        summary=(
+            "זכאות לטיפולי חמי מרפא במלונות ים המלח, טבריה ואתרים מוסדרים או לכניסות יומיות "
+            "לחמי מרפא מחוץ למלון, בהתאם לכללי הזכאות הפומביים."
+        ),
+        eligibility_criteria=(
+            "מיועד לזכאים שעומדים בקריטריונים הפומביים לחמי מרפא לפי טווח אחוזי נכות וסוג "
+            "ההכרה הכללי. קיימת אפשרות למימוש כלינה במלון או כטיפולי יום מחוץ למלון."
+        ),
+        required_documents="בדיקת זכאות באזור האישי, הפניה/אישור שנתי והזמנה מול הזכיין או קבלות כניסה.",
+        official_url="https://shikum.mod.gov.il/benefits/convalescence/hot-springs",
+    ),
+    PublicRightEntry(
+        slug="psoriasis-asthma-convalescence",
+        title="הבראה לזכאי פסוריאזיס ואסתמה",
+        category="הבראה",
+        summary=(
+            "מסלולי הבראה ייעודיים באזורי אקלים מותאמים (כגון ים המלח או אזורים ייעודיים אחרים) "
+            "המפורסמים בהנחיות הפומביות של אגף השיקום."
+        ),
+        eligibility_criteria=(
+            "נקבע לפי הקריטריונים הכלליים והפומביים המפורסמים באתר אגף השיקום בהתאם לסוג "
+            "הזכאות המוכרת והמלצות גורמי הרפואה המוסמכים באגף."
+        ),
+        required_documents="אישור זכאות תקף באזור האישי והזמנה מוסדרת דרך חברת התיירות הזכיינית.",
+        official_url="https://shikum.mod.gov.il/benefits/convalescence/special",
     ),
     PublicRightEntry(
         slug="medical-reimbursements",
         title="החזר הוצאות רפואיות ותרופות",
         category="החזרי הוצאות",
         summary=(
-            "הגשת קבלות להחזר הוצאות עבור תרופות, ציוד רפואי, טיפולים מוכרים ונסיעות "
-            "לטיפולים דרך האזור האישי באתר אגף השיקום."
+            "הגשת קבלות להחזר הוצאות עבור תרופות מרשם, טיפולים מאושרים, בדיקות והוצאות "
+            "רפואיות מוכרות דרך האזור האישי באתר אגף השיקום."
         ),
         eligibility_criteria=(
-            "מותנה בהפניה או אישור מתאים בהתאם לסוג ההוצאה וכללי ההחזר הפומביים של האגף."
+            "מותנה בהפניה, מרשם או אישור מוקדם בהתאם לסוג ההוצאה וכללי ההחזר הפומביים של האגף."
         ),
         required_documents=(
             "חשבונית מס / קבלה מקורית הכוללת תאריך, סכום ופירוט השירות או התרופה; "
-            "הפניה/מרשם במידת הצורך."
+            "מרשם או הפניה במידת הצורך."
         ),
         official_url="https://shikum.mod.gov.il/services/reimbursements",
     ),
     PublicRightEntry(
-        slug="higher-education",
-        title="לימודים אקדמיים, השכלה גבוהה והכשרה מקצועית",
-        category="לימודים",
+        slug="mental-health-psychotherapy",
+        title="טיפולים נפשיים, פסיכותרפיה ותמיכה רגשית",
+        category="טיפולים נפשיים",
         summary=(
-            "סיוע במימון שכר לימוד, דמי מחיה, שיעורי עזר וציוד לימודי למוסדות אקדמיים "
-            "מוכרים והכשרות מקצועיות."
+            "מימון והנגשה של טיפולים נפשיים, פסיכותרפיה, טיפול פרטני, קבוצתי או משפחתי "
+            "וסיוע נפשי דרך מערך המטפלים המוכר של אגף השיקום או בהחזר."
         ),
         eligibility_criteria=(
-            "זכאות כללית לשיקום לימודי נקבעת לפי אחוזי נכות מוכרים (לרוב החל מ-20% "
-            "לזכאות מלאה או מסלולים ייעודיים) ובאישור עובד/ת השיקום במחוז."
+            "פתוח לזכאים בהתאם לכללי הסיוע הנפשי הפומביים של האגף, מסלולי טיפול מוכרים "
+            "ותיאום מול הגורם המטפל או עובד/ת השיקום במחוז."
+        ),
+        required_documents="פנייה באזור האישי או למחוז השיקום, אישור מסגרת טיפול וקבלות במקרה של החזר.",
+        official_url="https://shikum.mod.gov.il/benefits/mental-health",
+    ),
+    PublicRightEntry(
+        slug="physiotherapy-hydrotherapy-complementary",
+        title="פיזיותרפיה, הידרותרפיה וטיפולים משלימים",
+        category="טיפולים רפואיים",
+        summary=(
+            "זכאות לטיפולי פיזיותרפיה, הידרותרפיה, ריפוי בעיסוק וטיפולי רפואה משלימה "
+            "(כגון דיקור או עיסוי רפואי מוכר) בהתאם למסגרות המאושרות."
+        ),
+        eligibility_criteria=(
+            "נקבע לפי כללי הטיפול השיקומי הפומביים, מכסות טיפולים שנתיות ואישור/הפניה מהגורם "
+            "הרפואי המוסמך באגף השיקום."
+        ),
+        required_documents="הפניה רפואית או אישור התחייבות מהאזור האישי; קבלות ואישור נוכחות להחזרים.",
+        official_url="https://shikum.mod.gov.il/benefits/medical-treatments",
+    ),
+    PublicRightEntry(
+        slug="medical-equipment-orthopedics",
+        title="ציוד רפואי, אורתופדיה, מדרסים, שמיעה ואופטיקה",
+        category="ציוד רפואי",
+        summary=(
+            "אספקה או השתתפות במימון ציוד רפואי, עזרים אורתופדיים, מדרסים, נעליים אורתופדיות, "
+            "מכשירי שמיעה, משקפיים ועזרי אופטיקה לפי נהלי האגף."
+        ),
+        eligibility_criteria=(
+            "מותנה בזכאות פומבית לפי סוג הפגיעה המוכרת, תקופות החלפה קבועות ורכישה דרך ספקים "
+            "מוסדרים או באישור מוקדם להחזר."
+        ),
+        required_documents="הפניה/אישור ציוד מהמחוז, הצעת מחיר במידת הצורך וחשבונית מס/קבלה מפורטת.",
+        official_url="https://shikum.mod.gov.il/benefits/medical-equipment",
+    ),
+    PublicRightEntry(
+        slug="dental-treatments",
+        title="טיפולי שיניים",
+        category="טיפולי שיניים",
+        summary=(
+            "זכאות לטיפולי שיניים משמרים או שיקומיים דרך מרפאות הסדר או במסלול השתתפות "
+            "והחזר בהתאם לכללי אגף השיקום."
+        ),
+        eligibility_criteria=(
+            "נקבע לפי ההכרה הרלוונטית והכללים הפומביים של האגף לטיפולי שיניים ולתעריפי ההשתתפות."
+        ),
+        required_documents="תוכנית טיפול לאישור מוקדם, הפניה למרפאת הסדר או חשבונית מפורטת להחזר.",
+        official_url="https://shikum.mod.gov.il/benefits/dental",
+    ),
+    PublicRightEntry(
+        slug="higher-education",
+        title="לימודים אקדמיים והשכלה גבוהה",
+        category="לימודים",
+        summary=(
+            "סיוע במימון שכר לימוד לתואר ראשון או מסלולים אקדמיים מוכרים, דמי מחיה בלימודים, "
+            "שיעורי עזר, אבחונים וציוד לימודי."
+        ),
+        eligibility_criteria=(
+            "זכאות כללית לשיקום אקדמי נקבעת לפי אחוזי נכות מוכרים (לרוב החל מ-20% לזכאות "
+            "מלאה או מסלולים ייעודיים) ובאישור תוכנית שיקום מול עובד/ת השיקום במחוז."
         ),
         required_documents=(
-            "אישור קבלה למוסד לימודים מוכר, מערכת שעות, שובר שכר לימוד ותוכנית שיקום."
+            "אישור קבלה למוסד לימודים מוכר, מערכת שעות, שובר שכר לימוד ואישור תוכנית לימודים."
         ),
         official_url="https://shikum.mod.gov.il/benefits/education",
     ),
     PublicRightEntry(
-        slug="housing-and-rent",
-        title="סיוע בדיור, שכר דירה ומשכנתא",
-        category="דיור",
+        slug="vocational-training",
+        title="הכשרה מקצועית והסבה תעסוקתית",
+        category="הכשרה מקצועית",
         summary=(
-            "מענקים, הלוואות וסיוע בשכר דירה או רכישת דירה ראשונה / התאמת דיור בהתאם "
-            "לקריטריונים הכלליים של האגף."
+            "מימון קורסי הכשרה מקצועית, תעודות מקצוע, לימודי הנדסאים והסבה תעסוקתית במוסדות "
+            "מוכרים, לצד ליווי ואבחון תעסוקתי."
         ),
         eligibility_criteria=(
-            "נקבע לפי טווח אחוזי נכות מוכרים, מצב מגורים (בעלות/שכירות) וזכאויות דיור פומביות."
+            "מיועד לזכאי שיקום מקצועי בהתאם לטווח אחוזי הנכות, בחינת התאמה תעסוקתית ואישור "
+            "עובד/ת השיקום במחוז לפני תחילת הקורס."
+        ),
+        required_documents="סילבוס והצעת מחיר ממוסד הלימודים, אישור הכרה בקורס ופנייה לאישור מוקדם.",
+        official_url="https://shikum.mod.gov.il/benefits/vocational-training",
+    ),
+    PublicRightEntry(
+        slug="employment-rehabilitation",
+        title="שיקום תעסוקתי והקמת עסק עצמאי",
+        category="תעסוקה",
+        summary=(
+            "ליווי תעסוקתי אישי, אבחון כישורים, השמה בעבודה, מענקים/הלוואות והכוונה עסקית "
+            "להקמת או פיתוח עסק עצמאי."
+        ),
+        eligibility_criteria=(
+            "זמין לזכאים בהתאם לכללי השיקום התעסוקתי הפומביים, טווח אחוזי נכות ובתיאום עם "
+            "עובד/ת השיקום ויועץ תעסוקה במחוז."
+        ),
+        required_documents="קורות חיים, תוכנית עסקית לבקשות עסק עצמאי, אישורי פתיחת תיק ופנייה באזור האישי.",
+        official_url="https://shikum.mod.gov.il/benefits/employment",
+    ),
+    PublicRightEntry(
+        slug="rent-assistance",
+        title="סיוע בשכר דירה",
+        category="דיור",
+        summary=(
+            "השתתפות חודשית בשכר דירה לזכאים שאין בבעלותם דירה, בהתאם לטווח אחוזי הנכות, "
+            "מצב משפחתי ותנאי הזכאות הפומביים."
+        ),
+        eligibility_criteria=(
+            "נקבע לפי כללי אגף השיקום לסיוע בשכירות (חסרי דירה או מקרים מוגדרים), גובה "
+            "הסיוע התקופתי ואישור תקף באזור האישי."
+        ),
+        required_documents="חוזה שכירות תקף וחתום, הצהרת חסר דירה / אישור זכויות וטפסי בקשה מהאזור האישי.",
+        official_url="https://shikum.mod.gov.il/benefits/housing/rent",
+    ),
+    PublicRightEntry(
+        slug="housing-and-rent",
+        title="סיוע ברכישת דירה, משכנתא והתאמת דיור",
+        category="דיור",
+        summary=(
+            "מענקים, הלוואות משכנתא מסובסדות, פטורים מאגרות והשתתפות בהתאמת דיור ונגישות "
+            "לצרכים פיזיים בהתאם לקריטריונים הכלליים של האגף."
+        ),
+        eligibility_criteria=(
+            "נקבע לפי טווח אחוזי נכות מוכרים, מצב מגורים (דירה ראשונה/החלפת דירה/התאמות "
+            "נגישות) וכללי הדיור הפומביים של אגף השיקום."
         ),
         required_documents=(
-            "חוזה שכירות תקף או הסכם רכישה, נסח טאבו / אישור זכויות וטפסי בקשה מהאזור האישי."
+            "הסכם רכישה, נסח טאבו / אישור זכויות, הצעות מחיר להתאמת דיור וטפסי בקשה באזור האישי."
         ),
         official_url="https://shikum.mod.gov.il/benefits/housing",
     ),
     PublicRightEntry(
         slug="medical-vehicle-mobility",
-        title="רכב רפואי, ניידות ודמי נסיעות",
+        title="רכב רפואי, הלוואה עומדת ואחזקת רכב",
         category="רכב וניידות",
         summary=(
-            "זכאות לרכב רפואי, הלוואה עומדת, מענקי החלפה, אחזקת רכב או החזר דמי ניידות "
-            "ונסיעות לטיפולים."
+            "זכאות לרכב רפואי, הלוואה עומדת לרכישה או החלפת רכב, אבזור מיוחד, ביטוחים "
+            "והשתתפות בהוצאות אחזקת רכב רפואי."
         ),
         eligibility_criteria=(
-            "נקבע לפי סף אחוזי הנכות והקריטריונים הפומביים לניידות ורכב רפואי באגף השיקום."
+            "נקבע לפי סף אחוזי הנכות, סוגי פגיעות המזכים ברכב רפואי ומועדי ההחלפה המפורסמים "
+            "בכללי אגף השיקום."
         ),
-        required_documents=(
-            "רישיון נהיגה תקף, מסמכי בעלות/רכישה או קבלות נסיעה לטיפולים."
-        ),
+        required_documents="רישיון נהיגה תקף, מסמכי רכישה/בעלות, אישורי ביטוח וטפסי רכב מהאזור האישי.",
         official_url="https://shikum.mod.gov.il/benefits/vehicle",
     ),
     PublicRightEntry(
-        slug="employment-rehabilitation",
-        title="שיקום תעסוקתי והסבה מקצועית",
-        category="תעסוקה",
-        summary=(
-            "ליווי תעסוקתי, אבחון, קורסי הסבה, השמה בעבודה וסיוע בהקמת עסק עצמאי."
-        ),
-        eligibility_criteria=(
-            "זמין לזכאים בהתאם לכללי השיקום התעסוקתי ותיאום מול עובד/ת השיקום במחוז."
-        ),
-        required_documents="קורות חיים, תוכנית הכשרה/עסקית במידת הצורך ופנייה באזור האישי.",
-        official_url="https://shikum.mod.gov.il/benefits/employment",
-    ),
-    PublicRightEntry(
         slug="travel-reimbursement-treatments",
-        title="החזר נסיעות וחניה לטיפולים",
+        title="דמי ניידות, נסיעות וחניה לטיפולים",
         category="נסיעות",
         summary=(
-            "החזר עבור נסיעות בתחבורה ציבורית, מוניות (באישור) או חניה בעת הגעה לטיפולים "
-            "מוכרים וועדות."
+            "דמי ניידות תקופתיים והחזר הוצאות נסיעה בתחבורה ציבורית, מוניות (באישור) או "
+            "חניה בעת הגעה לטיפולים רפואיים מוכרים וועדות."
         ),
         eligibility_criteria=(
-            "מותנה בהגעה לטיפול מאושר או לזימון רשמי של האגף ובהתאם לתעריפי ההחזר הפומביים."
+            "מותנה בהגעה לטיפול מאושר, לזימון רשמי לוועדה או לעמידה בתנאי דמי הניידות "
+            "הפומביים ובהתאם לתעריפי ההחזר."
         ),
-        required_documents="קבלות נסיעה/חניה ואישור ביקור בטיפול או הזמנה לוועדה.",
+        required_documents="קבלות נסיעה/מונית/חניה ואישור ביקור בטיפול או הזמנה רשמית לוועדה.",
         official_url="https://shikum.mod.gov.il/services/travel-reimbursement",
+    ),
+    PublicRightEntry(
+        slug="living-allowances-general",
+        title='תגמולי מחיה כלליים (תט"ר, תג"מ, נצרך — מידע פומבי בלבד)',
+        category="תגמולים ומענקים",
+        summary=(
+            'מידע פומבי כללי על תגמולי מחיה באגף השיקום, לרבות תגמול טיפול רפואי (תט"ר), '
+            'תגמול מחוסר פרנסה / פרישה מוקדמת (תג"מ) ותגמול נצרך, בכפוף לכללי הזכאות הרשמיים.'
+        ),
+        eligibility_criteria=(
+            "הזכאות לכל תגמול מחיה נקבעת באופן פרטני לפי חוק הנכים, אחוזי נכות מוכרים, "
+            "כושר השתכרות וסטטוס תעסוקתי/רפואי. לבדיקה אישית יש לפנות לאזור האישי או למחוז."
+        ),
+        required_documents="טופס בקשה רשמי באזור האישי, תלושי שכר/אישורי הכנסה ואישורים נלווים לפי סוג התגמול.",
+        official_url="https://shikum.mod.gov.il/benefits/allowances",
+    ),
+    PublicRightEntry(
+        slug="annual-grants-household-clothing",
+        title="מענקים שנתיים (ציוד ביתי, הבראה, ביגוד והוצאות שונות)",
+        category="תגמולים ומענקים",
+        summary=(
+            "מענקים שנתיים ותקופתיים המועברים אוטומטית או לפי בקשה, כגון מענק ציוד ביתי, "
+            "דמי הבראה, מענק ביגוד, נעליים, משקפיים ומענקי חימום/קירור."
+        ),
+        eligibility_criteria=(
+            "נקבע לפי טווח אחוזי נכות מוכרים וסוג הזכאות הפומבי. חלק מהמענקים משולמים במועדים "
+            "קבועים לאורך השנה וחלקם דורשים הגשת בקשה באזור האישי."
+        ),
+        required_documents="עדכון פרטי חשבון בנק באזור האישי ובקשה/קבלות רק במענקים שאינם אוטומטיים.",
+        official_url="https://shikum.mod.gov.il/benefits/grants",
+    ),
+    PublicRightEntry(
+        slug="family-parents-children-support",
+        title="סיוע וליווי לבני משפחה, הורים וילדים",
+        category="משפחה וליווי",
+        summary=(
+            "תוכניות ליווי רגשי, קבוצות תמיכה, הדרכת הורים, סיוע לבני/בנות זוג וילדים "
+            "והשתתפות בפעילויות רווחה וחונכות למשפחה."
+        ),
+        eligibility_criteria=(
+            "פתוח לבני משפחה של זכאים בהתאם למסלולי התמיכה המשפחתית הפומביים ותיאום מול "
+            "עובד/ת השיקום או מרכזי התמיכה המחוזיים."
+        ),
+        required_documents="פנייה באזור האישי או תיאום מול עובד/ת השיקום במחוז ואישור השתתפות במידת הצורך.",
+        official_url="https://shikum.mod.gov.il/benefits/family-support",
+    ),
+    PublicRightEntry(
+        slug="rehabilitation-clubs-sports",
+        title="מועדוני שיקום, בית הלוחם ופעילות ספורט בקהילה",
+        category="רווחה וקהילה",
+        summary=(
+            "השתתפות בפעילויות ספורט שיקומי, מועדונים חברתיים, מסגרות בית הלוחם וסדנאות "
+            "שיקום בקהילה לשמירה על בריאות, כושר ומעורבות חברתית."
+        ),
+        eligibility_criteria=(
+            "זמין לזכאים בהתאם לכללי החברות, השתתפות האגף בדמי פעילות ותוכניות הרווחה הפומביות."
+        ),
+        required_documents="תעודת זכאי / אישור זכאות מהאזור האישי וטופס הרשמה למסגרת הרלוונטית.",
+        official_url="https://shikum.mod.gov.il/benefits/community-and-sport",
+    ),
+    PublicRightEntry(
+        slug="nursing-daily-assistance",
+        title="סיוע בעזרת הזולת וליווי יומיומי (מידע פומבי כללי)",
+        category="רווחה וקהילה",
+        summary=(
+            "סיוע בליווי יומיומי, עזרת הזולת ופתרונות תמיכה לתפקוד עצמאי בבית ובקהילה "
+            "בהתאם לכללי הזכאות הפומביים של אגף השיקום."
+        ),
+        eligibility_criteria=(
+            "נקבע בהתאם לטווח אחוזי הנכות, רמת התפקוד הנדרשת ואישור הגורמים המקצועיים במחוז "
+            "השיקום. מידע פרטני מתעדכן באזור האישי."
+        ),
+        required_documents="בקשה באזור האישי או מול עובד/ת השיקום ואישורי העסקה/שירות לפי המסלול המאושר.",
+        official_url="https://shikum.mod.gov.il/benefits/daily-assistance",
     ),
 )
 
@@ -221,8 +416,13 @@ class RightsKnowledgeBase:
                 """
             )
 
-            count = conn.execute("SELECT COUNT(*) FROM rights").fetchone()[0]
-            if count == 0:
+            # Idempotent upgrade: if any built-in seed slugs are missing (new DB or upgraded DB),
+            # upsert SEED_PUBLIC_RIGHTS without ever deleting or touching custom synced slugs.
+            existing_slugs = {
+                row[0] for row in conn.execute("SELECT slug FROM rights").fetchall()
+            }
+            missing_seed_slugs = {e.slug for e in SEED_PUBLIC_RIGHTS} - existing_slugs
+            if missing_seed_slugs:
                 self.upsert_entries(SEED_PUBLIC_RIGHTS, conn=conn)
 
     def upsert_entries(
@@ -262,6 +462,22 @@ class RightsKnowledgeBase:
         finally:
             if own:
                 c.close()
+
+    def list_categories(self) -> list[str]:
+        """Return sorted distinct public rights categories currently stored in the DB."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT category FROM rights ORDER BY category ASC"
+            ).fetchall()
+            return [str(r[0]) for r in rows]
+
+    def category_counts(self) -> dict[str, int]:
+        """Return a mapping of category name to number of public rights entries."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT category, COUNT(*) AS cnt FROM rights GROUP BY category ORDER BY category ASC"
+            ).fetchall()
+            return {str(r["category"]): int(r["cnt"]) for r in rows}
 
     def search(
         self, query: str, category: str | None = None, limit: int = 8
@@ -391,6 +607,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", help="Path to SQLite database file.")
     parser.add_argument("--url", action="append", default=[], help="Public shikum.mod.gov.il URL to fetch & index.")
     parser.add_argument("--query", help="Run a test search query against the local DB.")
+    parser.add_argument(
+        "--list-categories",
+        action="store_true",
+        help="List all available public rights categories and entry counts.",
+    )
     args = parser.parse_args(argv)
 
     db_path = Path(args.db).expanduser().resolve() if args.db else default_db_path()
@@ -398,11 +619,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.url:
         count = sync_public_urls(args.url, db_path=db_path)
         print(f"Indexed {count} public page(s) into {db_path}")
+    if args.list_categories:
+        print(json.dumps(kb.category_counts(), ensure_ascii=False, indent=2))
     if args.query:
         results = kb.search(args.query)
         print(json.dumps(results, ensure_ascii=False, indent=2))
-    elif not args.url:
-        print(f"Local public rights DB ready at {db_path}")
+    elif not args.url and not args.list_categories:
+        print(f"Local public rights DB ready at {db_path} ({len(kb.list_categories())} categories)")
     return 0
 
 
