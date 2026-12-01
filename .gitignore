@@ -1,0 +1,50 @@
+# Local browser profile & session data (NEVER commit!)
+.browser_profile/
+.draft_screenshots/
+browser_profile/
+draft_screenshots/
+screenshots/
+
+# Receipts, attachments, personal documents (NEVER commit!)
+receipts/
+drafts/
+uploads/
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.heic
+*.tiff
+
+# Local databases & runtime data
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+*.db
+*.sqlite*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python build & cache artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
