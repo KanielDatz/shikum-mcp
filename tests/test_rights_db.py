@@ -12,7 +12,8 @@ def test_rights_kb_seeds_and_searches_hebrew(tmp_path: Path):
 
     hotels_res = kb.search("הבראה מלונות")
     assert len(hotels_res) >= 1
-    assert any("convalescence" in r["official_url"] for r in hotels_res)
+    assert any(r["slug"] == "convalescence-hotels" for r in hotels_res)
+    assert any(r["official_url"] == "https://shikum.mod.gov.il/medical" for r in hotels_res)
 
     edu_res = kb.search("שכר לימוד אוניברסיטה")
     assert len(edu_res) >= 1
@@ -37,10 +38,11 @@ def test_rights_kb_prefix_fallback(tmp_path: Path):
 
 
 def test_seed_public_rights_breadth_and_zero_phi_urls(tmp_path: Path):
-    assert 18 <= len(SEED_PUBLIC_RIGHTS) <= 22
+    assert 20 <= len(SEED_PUBLIC_RIGHTS) <= 25
     slugs = [e.slug for e in SEED_PUBLIC_RIGHTS]
     assert len(slugs) == len(set(slugs))
     assert all(e.official_url.startswith("https://shikum.mod.gov.il/") for e in SEED_PUBLIC_RIGHTS)
+    assert all("/benefits/" not in e.official_url for e in SEED_PUBLIC_RIGHTS)
 
     kb = RightsKnowledgeBase(db_path=tmp_path / "rights.db")
     topic_queries = [
@@ -57,6 +59,7 @@ def test_seed_public_rights_breadth_and_zero_phi_urls(tmp_path: Path):
         ("רכב רפואי הלוואה עומדת", "medical-vehicle-mobility"),
         ('תגמול טיפול רפואי תט"ר', "living-allowances-general"),
         ("מענקים שנתיים ציוד ביתי ביגוד", "annual-grants-household-clothing"),
+        ("מעון צהרון קייטנה", "daycare-kindergarten-reimbursement"),
         ("בני משפחה הורים ילדים", "family-parents-children-support"),
     ]
     for query, expected_slug in topic_queries:

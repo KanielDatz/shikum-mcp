@@ -1,8 +1,11 @@
-"""FastMCP stdio server for shikum-mcp (Local-First, Draft-Only, Zero-PHI)."""
+"""FastMCP stdio server for shikum-mcp (Local-First, Draft-Only, Zero-PHI).
+
+Mapped against the verified React + Material-UI personal portal (`myshikum.mod.gov.il`)
+and Azure AD B2C human-in-the-loop sign-in (`login.myshikum.mod.gov.il`).
+"""
 
 from __future__ import annotations
 
-import json
 import sys
 from typing import Any
 
@@ -13,6 +16,11 @@ except ImportError:  # pragma: no cover - fallback for mcp < 2.0
 
 from shikum_mcp import DISCLAIMER_HE, __version__
 from shikum_mcp.browser import ShikumBrowserManager
+from shikum_mcp.portal_map import (
+    TECH_STACK,
+    lookup_portal_action as _lookup_portal_action,
+    search_taxonomy as _search_taxonomy,
+)
 from shikum_mcp.receipt_parser import parse_receipt as _parse_receipt
 from shikum_mcp.rights_db import RightsKnowledgeBase
 
@@ -20,9 +28,12 @@ mcp = _MCPServer(
     "shikum-mcp",
     instructions=(
         f"{DISCLAIMER_HE}\n"
-        "Local-first, privacy-first MCP server. Never submit forms automatically; "
-        "always prepare drafts and let the user review and click Send manually. "
-        "Never ask for medical diagnoses or sensitive PHI."
+        "Local-first, privacy-first MCP server for myshikum.mod.gov.il & shikum.mod.gov.il. "
+        "HARD RULES: (1) Never automate ID-number or SMS OTP login; always pause for manual "
+        "human login on login.myshikum.mod.gov.il. (2) Never auto-fill ANY government ID number "
+        "(user, spouse, child) into any field. (3) Never submit forms automatically — always "
+        "prepare drafts and let the user review and click 'שליחת הבקשה' manually. "
+        "(4) Never ask for medical diagnoses or sensitive PHI."
     ),
 )
 
@@ -46,10 +57,11 @@ def _get_rights_kb() -> RightsKnowledgeBase:
 
 @mcp.tool()
 async def ensure_shikum_session(wait_timeout_seconds: int = 120) -> dict[str, Any]:
-    """Open the Shikum personal area in a visible local Chromium window (headless=False).
+    """Open myshikum.mod.gov.il in a visible local Chromium window (headless=False).
 
     Detects an existing authenticated session or waits for the user to complete
-    manual SMS / National ID authentication. Never stores or enters credentials.
+    manual Azure AD B2C login (ID + SMS OTP on login.myshikum.mod.gov.il).
+    Never stores or enters credentials, ID numbers, or OTP codes.
     """
     return await _get_browser().ensure_session(wait_timeout_seconds=wait_timeout_seconds)
 
@@ -75,11 +87,14 @@ async def prepare_reimbursement_draft(
     amount: float,
     date: str,
     notes: str = "",
+    subcategory: str = "",
+    attachment_type: str = "חשבונית מס / קבלה",
 ) -> dict[str, Any]:
-    """Fill the reimbursement form and attach the receipt file, then STOP before submission.
+    """Fill a reimbursement draft on myshikum.mod.gov.il/reimbursements and STOP before submission.
 
-    Never clicks the final Send button. Captures a local verification screenshot
-    so the user can inspect the draft and submit manually.
+    Selects topic/subtopic by visible text, fills `#request-note` (respecting the 500-char limit),
+    clicks the attachment category chip ('חשבונית מס / קבלה', 'המלצת רופא', or 'אחר'),
+    attaches the receipt file, captures a local screenshot, and NEVER clicks 'שליחת הבקשה'.
     """
     draft = await _get_browser().prepare_reimbursement_draft(
         file_path=file_path,
@@ -87,7 +102,21 @@ async def prepare_reimbursement_draft(
         amount=amount,
         date=date,
         notes=notes,
+        subcategory=subcategory,
+        attachment_type=attachment_type,
     )
+    return draft.to_dict()
+
+
+@mcp.tool()
+async def prepare_quick_medical_equipment_refund(file_path: str) -> dict[str, Any]:
+    """Upload a single medical-equipment invoice to /refunds/medical-equipment OCR wizard and STOP.
+
+    Accepts .doc, .docx, .jpg, .jpeg, .png, .pdf, .tif, .tiff (single file).
+    Does NOT pre-fill amount/date because the portal runs server-side OCR; stops immediately
+    and takes a screenshot so the user can review extracted fields and proceed manually.
+    """
+    draft = await _get_browser().prepare_quick_medical_equipment_refund(file_path=file_path)
     return draft.to_dict()
 
 
@@ -97,19 +126,92 @@ async def prepare_inquiry_draft(
     category: str,
     body: str,
     attachment_paths: list[str] | None = None,
+    subcategory: str = "",
+    attachment_type: str = "אחר",
 ) -> dict[str, Any]:
-    """Fill an inquiry form in the Shikum personal area and STOP before submission.
+    """Fill an inquiry draft on myshikum.mod.gov.il/universalRequest/3 and STOP before submission.
 
-    Never clicks the final Send button. Captures a local verification screenshot
-    for manual review and submission by the user.
+    Never clicks 'שליחת הבקשה'. Captures a local verification screenshot for manual review.
     """
     draft = await _get_browser().prepare_inquiry_draft(
         subject=subject,
         category=category,
         body=body,
         attachment_paths=attachment_paths or [],
+        subcategory=subcategory,
+        attachment_type=attachment_type,
     )
     return draft.to_dict()
+
+
+@mcp.tool()
+async def prepare_add_child_draft(
+    first_name: str,
+    last_name: str,
+    birth_date: str,
+    gender: str,
+) -> dict[str, Any]:
+    """Prepare the add-child section on /requests/update-personal-details/8/18 (Draft-Only, No-ID Rule).
+
+    Fills ONLY gender ('בן' or 'בת'), first_name, last_name, and birth_date.
+    DELIBERATELY leaves the child's government ID number (תעודת זהות) blank for human entry
+    and NEVER clicks 'המשך' or submit.
+    """
+    draft = await _get_browser().prepare_add_child_draft(
+        first_name=first_name,
+        last_name=last_name,
+        birth_date=birth_date,
+        gender=gender,
+    )
+    return draft.to_dict()
+
+
+@mcp.tool()
+async def check_daycare_eligibility_prereq() -> dict[str, Any]:
+    """Read-only Zero-PHI check before filing daycare/kindergarten reimbursement.
+
+    Verifies whether children appear to be registered in the personal profile before
+    filing 'החזר מעון/צהרון/קייטנה/פנימייה' (a known hidden rejection prerequisite).
+    Returns ONLY boolean/count status — never returns names, IDs, or personal values.
+    """
+    return await _get_browser().check_daycare_eligibility_prereq()
+
+
+@mcp.tool()
+async def check_inquiry_updates() -> dict[str, Any]:
+    """Read-only tracker for https://myshikum.mod.gov.il/applies.
+
+    Polls the inquiry status list, redacts any accidental PII, diffs (request_number, status)
+    against the local gitignored snapshot, and surfaces new inquiries or status changes.
+    """
+    return await _get_browser().check_inquiry_updates()
+
+
+@mcp.tool()
+def list_request_taxonomy(
+    topic: str | None = None, query: str | None = None
+) -> dict[str, Any]:
+    """Browse or search the verified 13-topic / ~110-subtopic universalRequest taxonomy offline.
+
+    Also lists /reimbursements entry categories and flags known prerequisites (such as
+    registering a child in personal details before daycare/kindergarten reimbursement).
+    """
+    out = _search_taxonomy(topic=topic, query=query)
+    out["disclaimer"] = DISCLAIMER_HE
+    return out
+
+
+@mcp.tool()
+def lookup_portal_action(query: str) -> dict[str, Any]:
+    """Resolve an action to its exact myshikum.mod.gov.il route, taxonomy topic, or external GovForm.
+
+    Clearly distinguishes in-app React routes from external GovForms (govforms.gov.il),
+    MyVisit appointments (myvisit.com), and disability recognition (recognition.mod.gov.il).
+    """
+    out = _lookup_portal_action(query)
+    out["tech_stack"] = TECH_STACK
+    out["disclaimer"] = DISCLAIMER_HE
+    return out
 
 
 @mcp.tool()
@@ -117,8 +219,8 @@ def search_public_rights(query: str, category: str | None = None) -> dict[str, A
     """Search the local SQLite FTS5 knowledge base of public shikum.mod.gov.il rights.
 
     Zero-PHI: accepts only general non-identifying eligibility topics (e.g. הבראה,
-    לימודים, דיור, רכב, החזרי הוצאות) and returns public eligibility rules,
-    required documents, and official shikum.mod.gov.il links.
+    לימודים, דיור, רכב, החזרי הוצאות, מעון/צהרון) and returns public eligibility rules,
+    required documents, and verified official shikum.mod.gov.il links.
     """
     kb = _get_rights_kb()
     results = kb.search(query=query, category=category)

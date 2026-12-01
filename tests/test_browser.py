@@ -31,6 +31,11 @@ class FakeElement:
     role: str = ""
     haspopup: str = ""
     el_type: str = "text"
+    name: str = ""
+    el_id: str = ""
+    placeholder: str = ""
+    aria_label: str = ""
+    autocomplete: str = ""
     text: str = ""
     visible: bool = True
     is_submit: bool = False
@@ -39,6 +44,7 @@ class FakeElement:
     clicks: int = 0
     presses: list[str] = field(default_factory=list)
     opens_options: list[FakeElement] = field(default_factory=list)
+    row_texts: list[str] = field(default_factory=list)
 
 
 class FakeLocator:
@@ -52,10 +58,21 @@ class FakeLocator:
         return self
 
     async def count(self) -> int:
-        return 1 if self._el is not None else 0
+        if self._el is None:
+            return 0
+        if self._el.row_texts:
+            return len(self._el.row_texts)
+        return 1
 
     async def is_visible(self) -> bool:
         return bool(self._el is not None and self._el.visible)
+
+    async def all_inner_texts(self) -> list[str]:
+        if self._el is None:
+            return []
+        if self._el.row_texts:
+            return list(self._el.row_texts)
+        return [self._el.text] if self._el.text else []
 
     async def evaluate(self, _expr: str) -> dict[str, str]:
         assert self._el is not None
@@ -64,6 +81,11 @@ class FakeLocator:
             "role": self._el.role,
             "haspopup": self._el.haspopup,
             "type": self._el.el_type,
+            "name": self._el.name,
+            "id": self._el.el_id,
+            "placeholder": self._el.placeholder,
+            "aria_label": self._el.aria_label,
+            "autocomplete": self._el.autocomplete,
             "text": self._el.text,
         }
 
@@ -213,23 +235,23 @@ def test_prepare_reimbursement_draft_native_select_never_submits(tmp_path: Path)
     assert elements["button:has-text('שלח')"].clicks == 0
 
 
-def test_prepare_reimbursement_draft_aria_combobox_mat_select(tmp_path: Path):
+def test_prepare_reimbursement_draft_mui_aria_combobox(tmp_path: Path):
     receipt = tmp_path / "physio.pdf"
     receipt.write_bytes(b"%PDF-1.4 fake")
 
-    option_selector = 'mat-option:has-text("טיפולים רפואיים ופיזיותרפיה")'
+    option_selector = '.MuiMenuItem-root:has-text("טיפולים רפואיים ופיזיותרפיה")'
     option_el = FakeElement(
         selector=option_selector,
-        tag="mat-option",
+        tag="li",
         role="option",
         text="טיפולים רפואיים ופיזיותרפיה",
-        visible=False,  # Becomes visible only after mat-select is clicked
+        visible=False,  # Becomes visible only after combobox is clicked
     )
-    mat_select_sel = "mat-select[formcontrolname*='category' i]"
+    mui_select_sel = "[role='combobox'][aria-label*='קטגוריה']"
     elements = {
-        mat_select_sel: FakeElement(
-            selector=mat_select_sel,
-            tag="mat-select",
+        mui_select_sel: FakeElement(
+            selector=mui_select_sel,
+            tag="div",
             role="combobox",
             haspopup="listbox",
             opens_options=[option_el],
@@ -244,11 +266,11 @@ def test_prepare_reimbursement_draft_aria_combobox_mat_select(tmp_path: Path):
         "input[type='file']": FakeElement(
             selector="input[type='file']", tag="input", el_type="file"
         ),
-        "button:has-text('אישור ושליחה')": FakeElement(
-            selector="button:has-text('אישור ושליחה')",
+        "button[aria-label='שליחת הבקשה']": FakeElement(
+            selector="button[aria-label='שליחת הבקשה']",
             tag="button",
-            el_type="submit",
-            text="אישור ושליחה",
+            aria_label="שליחת הבקשה",
+            text="שליחת הבקשה",
             is_submit=True,
         ),
     }
@@ -269,7 +291,7 @@ def test_prepare_reimbursement_draft_aria_combobox_mat_select(tmp_path: Path):
     assert result.filled_fields["category"] == "טיפולים רפואיים ופיזיותרפיה"
     assert result.filled_fields["amount"] == "1250.00"
     assert result.filled_fields["attachment"] == "physio.pdf"
-    assert elements[mat_select_sel].clicks == 1
+    assert elements[mui_select_sel].clicks == 1
     assert option_el.clicks == 1
     assert Path(result.screenshot_path or "").exists()
 
@@ -353,16 +375,15 @@ def test_fill_field_refuses_to_click_submit_button_even_if_matched(tmp_path: Pat
     receipt = tmp_path / "r.txt"
     receipt.write_text("ok", encoding="utf-8")
 
-    # Misconfigured category selector pointing at a submit button
-    bad_selectors = PortalSelectors(reimbursement_category=("button[type='submit']",))
+    bad_selectors = PortalSelectors(reimbursement_category=("button[aria-label='שליחת הבקשה']",))
     submit_btn = FakeElement(
-        selector="button[type='submit']",
+        selector="button[aria-label='שליחת הבקשה']",
         tag="button",
-        el_type="submit",
-        text="שלח",
+        aria_label="שליחת הבקשה",
+        text="שליחת הבקשה",
         is_submit=True,
     )
-    page = FakePage({"button[type='submit']": submit_btn})
+    page = FakePage({"button[aria-label='שליחת הבקשה']": submit_btn})
     mgr = _make_manager_with_page(tmp_path, page, selectors=bad_selectors)
 
     result = asyncio.run(
@@ -380,23 +401,233 @@ def test_fill_field_refuses_to_click_submit_button_even_if_matched(tmp_path: Pat
     assert page.submit_clicks == []
 
 
-def test_diagnose_selectors_is_strictly_read_only(tmp_path: Path):
+def test_fill_field_refuses_to_autofill_government_id_or_otp_fields(tmp_path: Path):
+    """HARD RULE: Never auto-fill ANY government ID number (תעודת זהות) or OTP field."""
+    id_input = FakeElement(
+        selector="input[name='identityNumber']",
+        tag="input",
+        name="identityNumber",
+        placeholder="תעודת זהות (חובה)",
+    )
+    page = FakePage({"input[name='identityNumber']": id_input})
+    mgr = _make_manager_with_page(tmp_path, page)
+
+    filled: dict[str, Any] = {}
+    missing: list[str] = []
+    asyncio.run(
+        mgr._fill_field(
+            page,
+            ("input[name='identityNumber']",),
+            "123456782",
+            "child_id",
+            filled,
+            missing,
+        )
+    )
+
+    assert filled == {}
+    assert any("blocked_id_or_otp_field" in m for m in missing)
+    assert id_input.value is None
+    assert page.actions == []
+
+
+def test_live_mui_reimbursement_request_note_500_limit_and_chip(tmp_path: Path):
+    receipt = tmp_path / "invoice.pdf"
+    receipt.write_bytes(b"%PDF-1.4 invoice")
+
     elements = {
-        "button:has-text('התנתקות')": FakeElement(
-            selector="button:has-text('התנתקות')", tag="button", text="התנתקות"
+        'button:has-text("תרופות, ציוד ואביזרי עזר וטיפול רפואי")': FakeElement(
+            selector='button:has-text("תרופות, ציוד ואביזרי עזר וטיפול רפואי")',
+            tag="button",
+            text="תרופות, ציוד ואביזרי עזר וטיפול רפואי",
         ),
-        "input[name*='amount' i]": FakeElement(
-            selector="input[name*='amount' i]", tag="input"
+        "#request-note": FakeElement(selector="#request-note", tag="textarea"),
+        'button:has-text("חשבונית מס / קבלה")': FakeElement(
+            selector='button:has-text("חשבונית מס / קבלה")',
+            tag="button",
+            text="חשבונית מס / קבלה",
         ),
         "input[type='file']": FakeElement(
             selector="input[type='file']", tag="input", el_type="file"
         ),
-        "button[type='submit']": FakeElement(
-            selector="button[type='submit']",
+        "button[aria-label='שליחת הבקשה']": FakeElement(
+            selector="button[aria-label='שליחת הבקשה']",
             tag="button",
-            el_type="submit",
-            text="שלח",
+            aria_label="שליחת הבקשה",
+            text="שליחת הבקשה",
             is_submit=True,
+        ),
+    }
+    page = FakePage(elements)
+    mgr = _make_manager_with_page(tmp_path, page)
+
+    long_notes = "א" * 600
+    result = asyncio.run(
+        mgr.prepare_reimbursement_draft(
+            file_path=str(receipt),
+            category="תרופות, ציוד ואביזרי עזר וטיפול רפואי",
+            amount=320.50,
+            date="2026-12-01",
+            notes=long_notes,
+        )
+    )
+
+    assert result.submitted is False
+    assert result.missing_fields == []
+    assert len(elements["#request-note"].value) == 500
+    assert any("500" in w for w in result.warnings)
+    assert result.filled_fields["attachment_type"] == "חשבונית מס / קבלה"
+    assert elements['button:has-text("חשבונית מס / קבלה")'].clicks == 1
+    assert page.submit_clicks == []
+
+
+def test_quick_medical_equipment_refund_uploads_invoice_and_stops(tmp_path: Path):
+    inv = tmp_path / "orthopedic.pdf"
+    inv.write_bytes(b"%PDF-1.4 equip")
+
+    elements = {
+        "input#medical-equipment-upload": FakeElement(
+            selector="input#medical-equipment-upload", tag="input", el_type="file"
+        ),
+        "button[aria-label='שליחת הבקשה']": FakeElement(
+            selector="button[aria-label='שליחת הבקשה']",
+            tag="button",
+            aria_label="שליחת הבקשה",
+            text="שליחת הבקשה",
+            is_submit=True,
+        ),
+    }
+    page = FakePage(elements)
+    mgr = _make_manager_with_page(tmp_path, page)
+
+    result = asyncio.run(mgr.prepare_quick_medical_equipment_refund(str(inv)))
+    assert result.submitted is False
+    assert result.missing_fields == []
+    assert result.filled_fields == {"invoice_upload": "orthopedic.pdf"}
+    assert "refunds/medical-equipment" in page.goto_urls[0]
+    assert page.submit_clicks == []
+
+    # Rejects unsupported extensions
+    bad = tmp_path / "script.exe"
+    bad.write_bytes(b"MZ")
+    with pytest.raises(ValueError, match="Unsupported file extension"):
+        asyncio.run(mgr.prepare_quick_medical_equipment_refund(str(bad)))
+
+
+def test_prepare_add_child_draft_leaves_id_number_empty_and_never_submits(tmp_path: Path):
+    elements = {
+        'button:has-text("הוספת ילד או ילדה")': FakeElement(
+            selector='button:has-text("הוספת ילד או ילדה")',
+            tag="button",
+            text="הוספת ילד או ילדה (במקרה של לידה, אימוץ או פונדקאות)",
+        ),
+        'label:has-text("בן")': FakeElement(selector='label:has-text("בן")', tag="label", text="בן"),
+        "input[name*='firstName' i]": FakeElement(
+            selector="input[name*='firstName' i]", tag="input", name="firstName"
+        ),
+        "input[name*='lastName' i]": FakeElement(
+            selector="input[name*='lastName' i]", tag="input", name="lastName"
+        ),
+        "input[name*='birthDate' i]": FakeElement(
+            selector="input[name*='birthDate' i]", tag="input", name="birthDate"
+        ),
+        "input[name='identityNumber']": FakeElement(
+            selector="input[name='identityNumber']",
+            tag="input",
+            name="identityNumber",
+            placeholder="תעודת זהות",
+        ),
+        "button:has-text('המשך')": FakeElement(
+            selector="button:has-text('המשך')", tag="button", text="המשך", is_submit=True
+        ),
+    }
+    page = FakePage(elements)
+    mgr = _make_manager_with_page(tmp_path, page)
+
+    result = asyncio.run(
+        mgr.prepare_add_child_draft(
+            first_name="דניאל",
+            last_name="כהן",
+            birth_date="2023-04-15",
+            gender="בן",
+        )
+    )
+
+    assert result.submitted is False
+    assert result.status == "draft_ready_awaiting_manual_id_and_submit"
+    assert result.filled_fields["first_name"] == "דניאל"
+    assert result.filled_fields["gender"] == "בן"
+    # HARD CHECK: Child ID number MUST remain untouched & Continue button never clicked
+    assert elements["input[name='identityNumber']"].value is None
+    assert elements["button:has-text('המשך')"].clicks == 0
+    assert page.submit_clicks == []
+
+
+def test_check_daycare_eligibility_prereq_is_read_only_zero_phi(tmp_path: Path):
+    # Case 1: Only 'הוספת ילד או ילדה' present -> no children registered yet
+    page = FakePage(
+        {
+            "button:has-text('הוספת ילד או ילדה')": FakeElement(
+                selector="button:has-text('הוספת ילד או ילדה')", tag="button"
+            )
+        }
+    )
+    mgr = _make_manager_with_page(tmp_path, page)
+    out = asyncio.run(mgr.check_daycare_eligibility_prereq())
+
+    assert out["read_only"] is True
+    assert out["submitted"] is False
+    assert out["has_registered_children"] is False
+    assert out["action_needed"] is True
+    assert page.actions == []
+
+
+def test_check_inquiry_updates_diffs_status_and_redacts_pii(tmp_path: Path):
+    rows_el = FakeElement(
+        selector="table tbody tr",
+        tag="tr",
+        row_texts=[
+            "פנייה באתר\nהחזר הוצאות\n1045982\n01/12/2026\nבהמתנה לטיפול\nת\"ז 123456782",
+        ],
+    )
+    page = FakePage({"table tbody tr": rows_el})
+    mgr = _make_manager_with_page(tmp_path, page)
+    mgr.state_dir = tmp_path / "state"
+
+    run1 = asyncio.run(mgr.check_inquiry_updates())
+    assert run1["read_only"] is True
+    assert run1["submitted"] is False
+    assert run1["first_run"] is True
+    assert run1["total_inquiries"] == 1
+    assert len(run1["new_inquiries"]) == 1
+    assert run1["new_inquiries"][0]["request_number"] == "1045982"
+    assert run1["new_inquiries"][0]["status"] == "בהמתנה לטיפול"
+    # PII must never leak in output
+    assert "123456782" not in str(run1)
+
+    # Simulate status transition on run 2
+    rows_el.row_texts = [
+        "פנייה באתר\nהחזר הוצאות\n1045982\n02/12/2026\nהתקבל מענה מהגורם המקצועי",
+    ]
+    run2 = asyncio.run(mgr.check_inquiry_updates())
+    assert run2["first_run"] is False
+    assert run2["new_inquiries"] == []
+    assert len(run2["status_changes"]) == 1
+    assert run2["status_changes"][0]["previous_status"] == "בהמתנה לטיפול"
+    assert run2["status_changes"][0]["status"] == "התקבל מענה מהגורם המקצועי"
+    assert page.actions == []
+
+
+def test_diagnose_selectors_is_strictly_read_only_and_detects_b2c_login_host(tmp_path: Path):
+    elements = {
+        "button[aria-label='הצוות שלך']": FakeElement(
+            selector="button[aria-label='הצוות שלך']",
+            tag="button",
+            aria_label="הצוות שלך",
+        ),
+        "#request-note": FakeElement(selector="#request-note", tag="textarea"),
+        "input[type='file']": FakeElement(
+            selector="input[type='file']", tag="input", el_type="file"
         ),
     }
     page = FakePage(elements, url=REIMBURSEMENT_URL)
@@ -407,18 +638,22 @@ def test_diagnose_selectors_is_strictly_read_only(tmp_path: Path):
     assert report["read_only"] is True
     assert report["submitted"] is False
     assert report["logged_in"] is True
+    assert report["on_login_page"] is False
     assert report["page_url"] == REIMBURSEMENT_URL
     assert report["disclaimer"] == DISCLAIMER_HE
-    assert "reimbursement_amount" in report["summary"]["matched_groups"]
-    assert "reimbursement_notes" in report["summary"]["unmatched_groups"]
-    assert report["groups"]["reimbursement_amount"]["first_visible_selector"] == "input[name*='amount' i]"
-
-    # Strictly read-only: ZERO mutations, clicks, fills, or submissions
+    assert "request_note" in report["summary"]["matched_groups"]
     assert page.actions == []
     assert page.submit_clicks == []
 
+    # Azure B2C login host must report logged_in=False and on_login_page=True
+    b2c_page = FakePage({}, url="https://login.myshikum.mod.gov.il/b2c_1a_pa_signin/oauth2/v2.0/authorize")
+    b2c_mgr = _make_manager_with_page(tmp_path, b2c_page)
+    b2c_report = asyncio.run(b2c_mgr.diagnose_selectors())
+    assert b2c_report["logged_in"] is False
+    assert b2c_report["on_login_page"] is True
+
     # Rejects external non-shikum URLs
-    with pytest.raises(ValueError, match="shikum.mod.gov.il"):
+    with pytest.raises(ValueError, match="myshikum.mod.gov.il"):
         asyncio.run(mgr.diagnose_selectors(url="https://evil.example.com"))
 
 

@@ -12,18 +12,24 @@ from shikum_mcp.server import (
 )
 
 
-def test_mcp_exposes_all_five_required_tools():
+def test_mcp_exposes_all_required_and_recon_tools():
     tool_names = set(mcp._tool_manager._tools.keys())
     expected = {
         "ensure_shikum_session",
         "parse_receipt",
         "prepare_reimbursement_draft",
+        "prepare_quick_medical_equipment_refund",
         "prepare_inquiry_draft",
+        "prepare_add_child_draft",
+        "check_daycare_eligibility_prereq",
+        "check_inquiry_updates",
+        "list_request_taxonomy",
+        "lookup_portal_action",
         "search_public_rights",
+        "list_public_rights_categories",
+        "check_portal_selectors",
     }
     assert expected.issubset(tool_names)
-    assert "list_public_rights_categories" in tool_names
-    assert "check_portal_selectors" in tool_names
 
 
 def test_search_public_rights_tool_includes_disclaimer(tmp_path: Path, monkeypatch):
@@ -45,7 +51,7 @@ def test_list_public_rights_categories_tool(tmp_path: Path, monkeypatch):
     srv._rights_kb = None
     out = list_public_rights_categories()
     assert out["disclaimer"] == DISCLAIMER_HE
-    assert out["total_entries"] >= 18
+    assert out["total_entries"] >= 20
     assert "הבראה" in out["categories"]
     assert "דיור" in out["categories"]
     assert sum(out["counts"].values()) == out["total_entries"]
@@ -60,7 +66,7 @@ def test_check_portal_selectors_tool_delegates_read_only(monkeypatch):
         async def diagnose_selectors(self, url: str | None = None):
             called_urls.append(url)
             return {
-                "page_url": url or "https://shikum.mod.gov.il/personal-area",
+                "page_url": url or "https://myshikum.mod.gov.il/",
                 "read_only": True,
                 "submitted": False,
                 "logged_in": True,
@@ -85,10 +91,15 @@ def test_parse_receipt_tool_includes_disclaimer(tmp_path: Path):
     assert out["amount"] == 220.0
 
 
-def test_submit_denylist_cannot_be_overridden(tmp_path: Path, monkeypatch):
+def test_safety_denylists_cannot_be_overridden(tmp_path: Path, monkeypatch):
     override = tmp_path / "selectors.json"
-    override.write_text('{"submit_button_denylist": []}', encoding="utf-8")
+    override.write_text(
+        '{"submit_button_denylist": [], "id_number_field_denylist": []}',
+        encoding="utf-8",
+    )
     monkeypatch.setenv("SHIKUM_SELECTORS_FILE", str(override))
     sel = load_selectors()
     assert sel.submit_button_denylist == PortalSelectors().submit_button_denylist
-    assert len(sel.submit_button_denylist) >= 4
+    assert sel.id_number_field_denylist == PortalSelectors().id_number_field_denylist
+    assert "button[aria-label='שליחת הבקשה']" in sel.submit_button_denylist
+    assert "input[placeholder*='תעודת זהות']" in sel.id_number_field_denylist

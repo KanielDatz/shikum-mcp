@@ -2,39 +2,36 @@
 
 > **הבהרה קבועה:** פרויקט קהילתי עצמאי בקוד פתוח. אינו קשור, אינו מופעל ואינו מאושר על ידי משרד הביטחון או אגף השיקום.
 
-שרת **MCP מקומי (`stdio`)** בקוד פתוח מבוסס Python (`FastMCP`) + סקיל [`shikum-assistant`](./shikum-assistant/SKILL.md) לשימוש ב-**Antigravity**, **Claude Code** ו-**NanoClaw**.
+שרת **MCP מקומי (`stdio`)** בקוד פתוח מבוסס Python (`MCPServer` / `FastMCP`) + סקיל [`shikum-assistant`](./shikum-assistant/SKILL.md) הממופה מול המערכת החיה של האזור האישי (**React + Material-UI** בכתובת `myshikum.mod.gov.il`, הזדהות **Azure AD B2C** ב-`login.myshikum.mod.gov.il`) ומאגר הזכויות הפומבי (`shikum.mod.gov.il`).
 
 ## עקרונות אבטחה ופרטיות (Non-Negotiable)
 1. **Local-First בלבד (`stdio`):** רץ 100% מקומית. אין שרת מרוחק, אין טלמטריה ואין העלאת קבלות לענן.
-2. **אפס שמירת סיסמאות / קודי SMS:** ההזדהות לאזור האישי מתבצעת תמיד ידנית (Human-in-the-Loop) בחלון Chromium גלוי (`headless=False`) עם פרופיל מקומי (`.browser_profile/`, מוחרג ב-`.gitignore`).
-3. **טיוטות בלבד (Draft-Only):** אף כלי אינו לוחץ אוטומטית על כפתור "שלח". השרת ממלא את הטופס, מצרף את הקבלה, שומר צילום מסך מקומי לווידוא ועוצר כדי שהמשתמש יאשר וישלח ידנית.
+2. **אפס שמירת סיסמאות, תעודות זהות או קודי SMS OTP:**
+   - ההתחברות ל-`login.myshikum.mod.gov.il` (ת"ז + קוד חד פעמי ב-SMS) מתבצעת **תמיד ידנית** בחלון Chromium גלוי (`headless=False`) עם פרופיל מקומי (`.browser_profile/`, מוחרג ב-`.gitignore`). הודות ל-`offline_access` של MSAL, הסשן נשמר בפרופיל המקומי בין הרצות.
+   - **כלל ברזל:** שום כלי אינו ממלא אוטומטית מספר תעודת זהות (`תעודת זהות` / `identityNumber`) בשום שדה — כולל לא בהתחברות ולא בטופס הוספת ילד או בן/בת זוג.
+3. **טיוטות בלבד (Draft-Only):** אף כלי אינו לוחץ אוטומטית על `"שליחת הבקשה"`, `"שלח"`, `"אישור"` או `"המשך"`. השרת ממלא את הטיוטה (כולל שמירה על מגבלת 500 תווים של `#request-note`), מצרף קבצים, שומר צילום מסך מקומי לווידוא ועוצר כדי שהמשתמש יאשר וישלח ידנית.
 4. **הגנה על מידע רפואי רגיש (Zero-PHI + Redaction):**
    - שכבת מיסוך מקומית ([`redaction.py`](./src/shikum_mcp/redaction.py)) מסתירה ת"ז, מספרי תיק, טלפונים, כתובות מייל ושמות רופאים לפני החזרת טקסט למודל.
-   - חיפוש זכויות (שלב ב') מתבצע מול מאגר SQLite FTS5 מקומי של מידע פומבי בלבד מ-`shikum.mod.gov.il`, ללא בקשת אבחנות רפואיות.
+   - מאגר הזכויות הפומבי (SQLite FTS5) מכיל **21 רשומות פומביות** עם קישורים מאומתים ל-`shikum.mod.gov.il` ללא PHI.
+5. **הפרדת טפסי GovForms ומערכות חיצוניות:**
+   - פעולות המפנות לטפסי `govforms.gov.il`, `myvisit.com` ו-`recognition.mod.gov.il` מזוהות דרך `lookup_portal_action` ומוצגות כקישורים רשמיים ישירים במקום לנסות למלא אותן כטופסי React.
 
-## כלים (MCP Tools)
-| כלי | תיאור |
-|---|---|
-| `ensure_shikum_session` | פתיחת האזור האישי בחלון Playwright גלוי (`headless=False`), זיהוי התחברות קיימת או המתנה להזדהות SMS ידנית. |
-| `parse_receipt` | קריאה מקומית של קבלה (PDF / תמונה / טקסט), חילוץ ספק, תאריך, סכום (כולל התמודדות עם שורות מע"מ, סכומי ביניים ומפרידי אלפים), מספר קבלה וקטגוריה + טקסט ממוסך (Redacted). |
-| `prepare_reimbursement_draft` | מילוי טופס החזר הוצאות (כולל תמיכה ב-`<select>` ובתפריטי ARIA / Angular Material), צירוף קבלה, עצירה לפני שליחה ושמירת צילום מסך לווידוא. |
-| `prepare_inquiry_draft` | מילוי טופס פנייה לאגף השיקום וצירוף קבצים, עצירה לפני שליחה עם צילום מסך. |
-| `search_public_rights` | חיפוש מקומי (SQLite FTS5) במאגר הזכויות הפומבי של `shikum.mod.gov.il` (20 ערכי זכויות פומביים, ללא PHI) + רשימת הקטגוריות הזמינות. |
-| `list_public_rights_categories` | הצגת כל קטגוריות הזכויות הפומביות ומספר הערכים בכל קטגוריה במאגר המקומי (ללא PHI). |
-| `check_portal_selectors` | אבחון **לקריאה בלבד (Read-Only)** של הסלקטורים המוגדרים מול העמוד הפתוח בדפדפן, ללא שינוי שדות וללא שליחה. |
-
-### מאגר הזכויות הפומבי המקומי (Zero-PHI)
-מאגר ה-SQLite FTS5 המקומי כולל כברירת מחדל **20 ערכי זכויות פומביים** המכסים את הקטגוריות המרכזיות ב-`shikum.mod.gov.il`:
-- **הבראה וחמי מרפא:** ימי הבראה במלונות, חמי מרפא (במלון ומחוץ למלון), הבראה לזכאי פסוריאזיס ואסתמה.
-- **בריאות וטיפולים:** החזר הוצאות רפואיות ותרופות, טיפולים נפשיים ופסיכותרפיה, פיזיותרפיה/הידרותרפיה וטיפולים משלימים, ציוד רפואי/אורתופדיה/מדרסים/שמיעה ואופטיקה, טיפולי שיניים.
-- **לימודים ותעסוקה:** לימודים אקדמיים והשכלה גבוהה, הכשרה מקצועית והסבה תעסוקתית, שיקום תעסוקתי והקמת עסק עצמאי.
-- **דיור וניידות:** סיוע בשכר דירה, רכישת דירה/משכנתא והתאמת דיור, רכב רפואי/הלוואה עומדת ואחזקת רכב, דמי ניידות ונסיעות/חניה לטיפולים.
-- **תגמולים, משפחה וקהילה:** תגמולי מחיה כלליים (תט"ר, תג"מ, נצרך — מידע פומבי בלבד), מענקים שנתיים (ציוד ביתי, הבראה, ביגוד), סיוע לבני משפחה/הורים/ילדים, מועדוני שיקום וספורט, ועזרת הזולת.
-
-שדרוג המאגר המקומי הוא אידמפוטנטי — ערכי ברירת מחדל חדשים מתווספים אוטומטית מבלי למחוק עמודים פומביים שסונכרנו מקומית:
-```bash
-shikum-mcp-sync-rights --list-categories
-```
+## כלים (13 MCP Tools)
+| כלי | מצב | תיאור |
+|---|---|---|
+| `ensure_shikum_session` | Human-in-the-Loop | פתיחת `myshikum.mod.gov.il` בחלון Chromium גלוי, זיהוי התחברות קיימת או המתנה להזדהות ידנית ב-`login.myshikum.mod.gov.il`. |
+| `parse_receipt` | מקומי (Offline) | קריאה מקומית של קבלה (PDF / תמונה / טקסט), הפרדת מע"מ/סכומי ביניים + מיסוך PII/PHI. |
+| `prepare_reimbursement_draft` | Draft-Only | מילוי טיוטת החזר ב-`/reimbursements`, בחירת נושא/תת-נושא, מילוי `#request-note` (עד 500 תווים), שבב סוג קובץ וצירוף קבלה — עצירה לפני `שליחת הבקשה`. |
+| `prepare_quick_medical_equipment_refund` | Draft-Only | העלאת חשבונית בודדת לאשף `/refunds/medical-equipment` (`input#medical-equipment-upload`) שבו האתר מבצע OCR בצד שרת — עצירה לפני המשך. |
+| `prepare_inquiry_draft` | Draft-Only | מילוי טיוטת פנייה ב-`/universalRequest/3` (נושא, תת-נושא, `#request-note` וצירוף קבצים) — עצירה לפני `שליחת הבקשה`. |
+| `prepare_add_child_draft` | Draft-Only + No-ID | פתיחת `/requests/update-personal-details/8/18`, מילוי שם/תאריך לידה/מין בלבד והשארת שדה `תעודת זהות` ריק להזנה ידנית. |
+| `check_daycare_eligibility_prereq` | Read-Only (Zero-PHI) | בדיקה יזומה לפני הגשת `החזר מעון/צהרון/קייטנה/פנימייה` האם רשומים ילדים בפרופיל (בוליאני/כמות בלבד, ללא שמות/ת"ז). |
+| `check_inquiry_updates` | Read-Only | סריקת `/applies`, מיסוך PII, השוואה ל-`.shikum_state/applies_snapshot.json` ודיווח על פניות חדשות או שינויי סטטוס בלבד. |
+| `list_request_taxonomy` | מקומי (Offline) | חיפוש וצפייה בכל 13 הנושאים ו-~110 תתי-הנושאים של `/universalRequest/3` וקטגוריות ההחזר. |
+| `lookup_portal_action` | מקומי (Offline) | ניתוב פעולה לכתובת המדויקת ב-`myshikum.mod.gov.il` או לזיהוי טופס חיצוני (`govforms.gov.il` / `myvisit.com` / `recognition.mod.gov.il`). |
+| `search_public_rights` | מקומי (Offline) | חיפוש SQLite FTS5 במאגר 21 רשומות הזכויות הפומביות עם קישורים מאומתים ל-`shikum.mod.gov.il`. |
+| `list_public_rights_categories` | מקומי (Offline) | הצגת כל קטגוריות הזכויות הפומביות וספירת רשומות במאגר המקומי. |
+| `check_portal_selectors` | Read-Only | דיאגנוסטיקה לקריאה בלבד שבודקת אילו סלקטורים מזוהים בעמוד הפתוח. |
 
 ## התקנה מקומית
 ```bash
@@ -58,7 +55,6 @@ export SHIKUM_OLLAMA_VISION_MODEL="llama3.2-vision"
 
 ## חיבור ל-Antigravity / Claude Code / NanoClaw
 
-הוסיפו את הגדרת השרת לקובץ קונפיגורציית ה-MCP שלכם:
 ```json
 {
   "mcpServers": {
@@ -71,23 +67,16 @@ export SHIKUM_OLLAMA_VISION_MODEL="llama3.2-vision"
 ```
 
 ### התקנת הסקיל `shikum-assistant`
-הסקיל נמצא ב-[`shikum-assistant/`](./shikum-assistant/) וכן מוגדר ב-`.agent/skills/shikum-assistant/`:
+הסקיל נמצא ב-[`shikum-assistant/`](./shikum-assistant/) וכן ב-`.agent/skills/shikum-assistant/`:
 ```bash
-# ל-Claude Code:
 mkdir -p ~/.claude/skills
 cp -r shikum-assistant ~/.claude/skills/shikum-assistant
 ```
 
-## מיפוי, אבחון ועדכון סלקטורים (Inspector)
-אם ממשק `shikum.mod.gov.il` משתנה, ניתן להריץ אבחון סלקטורים לקריאה בלבד או לפתוח את Playwright Inspector מקומית:
+## דיאגנוסטיקה ומיפוי סלקטורים (אופציונלי למפתחים)
+משתמשי קצה אינם צריכים להגדיר סלקטורים — סלקטורי React + MUI של `myshikum.mod.gov.il` מובנים כברירת מחדל. במקרה של שינוי עתידי באתר:
 ```bash
-# אבחון סלקטורים לקריאה בלבד מול הפרופיל המקומי (ללא שינוי או שליחת טפסים):
-shikum-mcp-inspect --diagnose --url https://shikum.mod.gov.il/personal-area/reimbursements
-
-# פתיחת Playwright Inspector למיפוי ידני:
-shikum-mcp-inspect
-
-# הדפסת סלקטורי ברירת המחדל לקובץ עקיפה מקומי:
+shikum-mcp-inspect --diagnose --url https://myshikum.mod.gov.il/universalRequest/3
 shikum-mcp-inspect --dump-defaults > selectors.local.json
 export SHIKUM_SELECTORS_FILE="$(pwd)/selectors.local.json"
 ```

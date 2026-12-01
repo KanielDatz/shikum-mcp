@@ -30,7 +30,7 @@ class PublicRightEntry:
     official_url: str
 
 
-# Curated public baseline from shikum.mod.gov.il (general public info only, zero PHI)
+# Curated public baseline with verified shikum.mod.gov.il URLs (general public info only, zero PHI)
 SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
     PublicRightEntry(
         slug="convalescence-hotels",
@@ -42,10 +42,11 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         ),
         eligibility_criteria=(
             "נקבע בהתאם לטווח אחוזי הנכות המוכרים ולכללי ההבראה הפומביים של אגף השיקום "
-            "(כולל אפשרויות מימוש שנתיות ומלווה במקרים מוגדרים). יש לוודא יתרת ימים באזור האישי."
+            "(כולל אפשרויות מימוש שנתיות ומלווה במקרים מוגדרים). יש לוודא יתרת ימים באזור האישי "
+            "(https://myshikum.mod.gov.il/treatment)."
         ),
         required_documents="הזמנה דרך חברת התיירות הזכיינית לפי יתרת הימים המעודכנת באזור האישי.",
-        official_url="https://shikum.mod.gov.il/benefits/convalescence",
+        official_url="https://shikum.mod.gov.il/medical",
     ),
     PublicRightEntry(
         slug="hot-springs-treatments",
@@ -59,8 +60,8 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "מיועד לזכאים שעומדים בקריטריונים הפומביים לחמי מרפא לפי טווח אחוזי נכות וסוג "
             "ההכרה הכללי. קיימת אפשרות למימוש כלינה במלון או כטיפולי יום מחוץ למלון."
         ),
-        required_documents="בדיקת זכאות באזור האישי, הפניה/אישור שנתי והזמנה מול הזכיין או קבלות כניסה.",
-        official_url="https://shikum.mod.gov.il/benefits/convalescence/hot-springs",
+        required_documents="בדיקת זכאות באזור האישי (https://myshikum.mod.gov.il/treatment), הפניה/אישור שנתי והזמנה מול הזכיין.",
+        official_url="https://shikum.mod.gov.il/medical",
     ),
     PublicRightEntry(
         slug="psoriasis-asthma-convalescence",
@@ -75,7 +76,7 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "הזכאות המוכרת והמלצות גורמי הרפואה המוסמכים באגף."
         ),
         required_documents="אישור זכאות תקף באזור האישי והזמנה מוסדרת דרך חברת התיירות הזכיינית.",
-        official_url="https://shikum.mod.gov.il/benefits/convalescence/special",
+        official_url="https://shikum.mod.gov.il/medical",
     ),
     PublicRightEntry(
         slug="medical-reimbursements",
@@ -83,16 +84,16 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         category="החזרי הוצאות",
         summary=(
             "הגשת קבלות להחזר הוצאות עבור תרופות מרשם, טיפולים מאושרים, בדיקות והוצאות "
-            "רפואיות מוכרות דרך האזור האישי באתר אגף השיקום."
+            "רפואיות מוכרות דרך האזור האישי (https://myshikum.mod.gov.il/reimbursements)."
         ),
         eligibility_criteria=(
             "מותנה בהפניה, מרשם או אישור מוקדם בהתאם לסוג ההוצאה וכללי ההחזר הפומביים של האגף."
         ),
         required_documents=(
             "חשבונית מס / קבלה מקורית הכוללת תאריך, סכום ופירוט השירות או התרופה; "
-            "מרשם או הפניה במידת הצורך."
+            "מרשם או המלצת רופא במידת הצורך."
         ),
-        official_url="https://shikum.mod.gov.il/services/reimbursements",
+        official_url="https://shikum.mod.gov.il/payments",
     ),
     PublicRightEntry(
         slug="mental-health-psychotherapy",
@@ -107,7 +108,7 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "ותיאום מול הגורם המטפל או עובד/ת השיקום במחוז."
         ),
         required_documents="פנייה באזור האישי או למחוז השיקום, אישור מסגרת טיפול וקבלות במקרה של החזר.",
-        official_url="https://shikum.mod.gov.il/benefits/mental-health",
+        official_url="https://shikum.mod.gov.il/medical",
     ),
     PublicRightEntry(
         slug="physiotherapy-hydrotherapy-complementary",
@@ -122,7 +123,7 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "הרפואי המוסמך באגף השיקום."
         ),
         required_documents="הפניה רפואית או אישור התחייבות מהאזור האישי; קבלות ואישור נוכחות להחזרים.",
-        official_url="https://shikum.mod.gov.il/benefits/medical-treatments",
+        official_url="https://shikum.mod.gov.il/medical",
     ),
     PublicRightEntry(
         slug="medical-equipment-orthopedics",
@@ -130,14 +131,15 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         category="ציוד רפואי",
         summary=(
             "אספקה או השתתפות במימון ציוד רפואי, עזרים אורתופדיים, מדרסים, נעליים אורתופדיות, "
-            "מכשירי שמיעה, משקפיים ועזרי אופטיקה לפי נהלי האגף."
+            "מכשירי שמיעה, משקפיים ועזרי אופטיקה. קיים גם מסלול 'החזר מהיר: ציוד רפואי' באזור האישי "
+            "(https://myshikum.mod.gov.il/refunds/medical-equipment)."
         ),
         eligibility_criteria=(
             "מותנה בזכאות פומבית לפי סוג הפגיעה המוכרת, תקופות החלפה קבועות ורכישה דרך ספקים "
             "מוסדרים או באישור מוקדם להחזר."
         ),
         required_documents="הפניה/אישור ציוד מהמחוז, הצעת מחיר במידת הצורך וחשבונית מס/קבלה מפורטת.",
-        official_url="https://shikum.mod.gov.il/benefits/medical-equipment",
+        official_url="https://shikum.mod.gov.il/medical",
     ),
     PublicRightEntry(
         slug="dental-treatments",
@@ -151,7 +153,7 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "נקבע לפי ההכרה הרלוונטית והכללים הפומביים של האגף לטיפולי שיניים ולתעריפי ההשתתפות."
         ),
         required_documents="תוכנית טיפול לאישור מוקדם, הפניה למרפאת הסדר או חשבונית מפורטת להחזר.",
-        official_url="https://shikum.mod.gov.il/benefits/dental",
+        official_url="https://shikum.mod.gov.il/medical",
     ),
     PublicRightEntry(
         slug="higher-education",
@@ -168,7 +170,7 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         required_documents=(
             "אישור קבלה למוסד לימודים מוכר, מערכת שעות, שובר שכר לימוד ואישור תוכנית לימודים."
         ),
-        official_url="https://shikum.mod.gov.il/benefits/education",
+        official_url="https://shikum.mod.gov.il/rehabilitation",
     ),
     PublicRightEntry(
         slug="vocational-training",
@@ -183,7 +185,7 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "עובד/ת השיקום במחוז לפני תחילת הקורס."
         ),
         required_documents="סילבוס והצעת מחיר ממוסד הלימודים, אישור הכרה בקורס ופנייה לאישור מוקדם.",
-        official_url="https://shikum.mod.gov.il/benefits/vocational-training",
+        official_url="https://shikum.mod.gov.il/rehabilitation",
     ),
     PublicRightEntry(
         slug="employment-rehabilitation",
@@ -198,7 +200,7 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "עובד/ת השיקום ויועץ תעסוקה במחוז."
         ),
         required_documents="קורות חיים, תוכנית עסקית לבקשות עסק עצמאי, אישורי פתיחת תיק ופנייה באזור האישי.",
-        official_url="https://shikum.mod.gov.il/benefits/employment",
+        official_url="https://shikum.mod.gov.il/rehabilitation",
     ),
     PublicRightEntry(
         slug="rent-assistance",
@@ -206,14 +208,15 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         category="דיור",
         summary=(
             "השתתפות חודשית בשכר דירה לזכאים שאין בבעלותם דירה, בהתאם לטווח אחוזי הנכות, "
-            "מצב משפחתי ותנאי הזכאות הפומביים."
+            "מצב משפחתי ותנאי הזכאות הפומביים. הגשת הבקשה מתבצעת בטופס GovForms ייעודי "
+            "(https://govforms.gov.il/mw/forms/rent@Mod.gov.il)."
         ),
         eligibility_criteria=(
             "נקבע לפי כללי אגף השיקום לסיוע בשכירות (חסרי דירה או מקרים מוגדרים), גובה "
             "הסיוע התקופתי ואישור תקף באזור האישי."
         ),
-        required_documents="חוזה שכירות תקף וחתום, הצהרת חסר דירה / אישור זכויות וטפסי בקשה מהאזור האישי.",
-        official_url="https://shikum.mod.gov.il/benefits/housing/rent",
+        required_documents="חוזה שכירות תקף וחתום, הצהרת חסר דירה / אישור זכויות וטופס GovForms להשתתפות בשכר דירה.",
+        official_url="https://shikum.mod.gov.il/housing",
     ),
     PublicRightEntry(
         slug="housing-and-rent",
@@ -221,16 +224,16 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         category="דיור",
         summary=(
             "מענקים, הלוואות משכנתא מסובסדות, פטורים מאגרות והשתתפות בהתאמת דיור ונגישות "
-            "לצרכים פיזיים בהתאם לקריטריונים הכלליים של האגף."
+            "לצרכים פיזיים (טופס התאמת דירה ב-GovForms: https://govforms.gov.il/mw/forms/adjustment@Mod.gov.il)."
         ),
         eligibility_criteria=(
             "נקבע לפי טווח אחוזי נכות מוכרים, מצב מגורים (דירה ראשונה/החלפת דירה/התאמות "
             "נגישות) וכללי הדיור הפומביים של אגף השיקום."
         ),
         required_documents=(
-            "הסכם רכישה, נסח טאבו / אישור זכויות, הצעות מחיר להתאמת דיור וטפסי בקשה באזור האישי."
+            "הסכם רכישה, נסח טאבו / אישור זכויות, הצעות מחיר להתאמת דיור וטפסי בקשה מתאימים."
         ),
-        official_url="https://shikum.mod.gov.il/benefits/housing",
+        official_url="https://shikum.mod.gov.il/housing",
     ),
     PublicRightEntry(
         slug="medical-vehicle-mobility",
@@ -238,14 +241,15 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         category="רכב וניידות",
         summary=(
             "זכאות לרכב רפואי, הלוואה עומדת לרכישה או החלפת רכב, אבזור מיוחד, ביטוחים "
-            "והשתתפות בהוצאות אחזקת רכב רפואי."
+            "והשתתפות בהוצאות אחזקת רכב רפואי. בקשות לרכב ראשון/החלפה מוגשות דרך GovForms "
+            "(medcar@Mod.gov.il / medcarchange@Mod.gov.il)."
         ),
         eligibility_criteria=(
             "נקבע לפי סף אחוזי הנכות, סוגי פגיעות המזכים ברכב רפואי ומועדי ההחלפה המפורסמים "
             "בכללי אגף השיקום."
         ),
-        required_documents="רישיון נהיגה תקף, מסמכי רכישה/בעלות, אישורי ביטוח וטפסי רכב מהאזור האישי.",
-        official_url="https://shikum.mod.gov.il/benefits/vehicle",
+        required_documents="רישיון נהיגה תקף, מסמכי רכישה/בעלות, אישורי ביטוח וטופס GovForms לרכב רפואי.",
+        official_url="https://shikum.mod.gov.il/transportation",
     ),
     PublicRightEntry(
         slug="travel-reimbursement-treatments",
@@ -260,7 +264,7 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "הפומביים ובהתאם לתעריפי ההחזר."
         ),
         required_documents="קבלות נסיעה/מונית/חניה ואישור ביקור בטיפול או הזמנה רשמית לוועדה.",
-        official_url="https://shikum.mod.gov.il/services/travel-reimbursement",
+        official_url="https://shikum.mod.gov.il/transportation",
     ),
     PublicRightEntry(
         slug="living-allowances-general",
@@ -268,14 +272,15 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
         category="תגמולים ומענקים",
         summary=(
             'מידע פומבי כללי על תגמולי מחיה באגף השיקום, לרבות תגמול טיפול רפואי (תט"ר), '
-            'תגמול מחוסר פרנסה / פרישה מוקדמת (תג"מ) ותגמול נצרך, בכפוף לכללי הזכאות הרשמיים.'
+            'תגמול מחוסר פרנסה / פרישה מוקדמת (תג"מ) ותגמול נצרך (טופס GovForms: '
+            "https://govforms.gov.il/mw/forms/living@Mod.gov.il)."
         ),
         eligibility_criteria=(
             "הזכאות לכל תגמול מחיה נקבעת באופן פרטני לפי חוק הנכים, אחוזי נכות מוכרים, "
             "כושר השתכרות וסטטוס תעסוקתי/רפואי. לבדיקה אישית יש לפנות לאזור האישי או למחוז."
         ),
-        required_documents="טופס בקשה רשמי באזור האישי, תלושי שכר/אישורי הכנסה ואישורים נלווים לפי סוג התגמול.",
-        official_url="https://shikum.mod.gov.il/benefits/allowances",
+        required_documents="טופס בקשה רשמי (GovForms / אזור אישי), תלושי שכר/אישורי הכנסה ואישורים נלווים.",
+        official_url="https://shikum.mod.gov.il/payments",
     ),
     PublicRightEntry(
         slug="annual-grants-household-clothing",
@@ -290,7 +295,23 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "קבועים לאורך השנה וחלקם דורשים הגשת בקשה באזור האישי."
         ),
         required_documents="עדכון פרטי חשבון בנק באזור האישי ובקשה/קבלות רק במענקים שאינם אוטומטיים.",
-        official_url="https://shikum.mod.gov.il/benefits/grants",
+        official_url="https://shikum.mod.gov.il/payments",
+    ),
+    PublicRightEntry(
+        slug="daycare-kindergarten-reimbursement",
+        title="החזר מעון, צהרון, קייטנה ופנימייה לילדים",
+        category="משפחה וליווי",
+        summary=(
+            "השתתפות והחזר הוצאות עבור מעון יום, צהרון, קייטנה או פנימייה (מופיע תחת "
+            "'תגמולים והטבות' -> 'החזר מעון/צהרון/קייטנה/פנימייה' באזור האישי)."
+        ),
+        eligibility_criteria=(
+            "נקבע לפי כללי הזכאות למשפחה וילדים באגף השיקום. דרישת קדם חשובה: הילד/ה "
+            "חייבים להיות רשומים תחילה בפרופיל האישי (באמצעות 'עדכון פרטים אישיים' -> 'הוספת ילד או ילדה' "
+            "בכתובת https://myshikum.mod.gov.il/requests/update-personal-details/8/18) כדי למנוע דחיית הבקשה."
+        ),
+        required_documents="רישום הילד/ה בפרטים האישיים באזור האישי + קבלות תשלום ממוסד המעון/צהרון/קייטנה.",
+        official_url="https://shikum.mod.gov.il/family",
     ),
     PublicRightEntry(
         slug="family-parents-children-support",
@@ -305,36 +326,36 @@ SEED_PUBLIC_RIGHTS: tuple[PublicRightEntry, ...] = (
             "עובד/ת השיקום או מרכזי התמיכה המחוזיים."
         ),
         required_documents="פנייה באזור האישי או תיאום מול עובד/ת השיקום במחוז ואישור השתתפות במידת הצורך.",
-        official_url="https://shikum.mod.gov.il/benefits/family-support",
+        official_url="https://shikum.mod.gov.il/family",
     ),
     PublicRightEntry(
         slug="rehabilitation-clubs-sports",
-        title="מועדוני שיקום, בית הלוחם ופעילות ספורט בקהילה",
+        title="קבוצות טיפוליות, מועדוני שיקום, בית הלוחם וספורט בקהילה",
         category="רווחה וקהילה",
         summary=(
-            "השתתפות בפעילויות ספורט שיקומי, מועדונים חברתיים, מסגרות בית הלוחם וסדנאות "
-            "שיקום בקהילה לשמירה על בריאות, כושר ומעורבות חברתית."
+            "השתתפות בקבוצות טיפוליות, פעילויות ספורט שיקומי, מועדונים חברתיים, מסגרות בית הלוחם "
+            "וסדנאות שיקום בקהילה לשמירה על בריאות, כושר ומעורבות חברתית."
         ),
         eligibility_criteria=(
             "זמין לזכאים בהתאם לכללי החברות, השתתפות האגף בדמי פעילות ותוכניות הרווחה הפומביות."
         ),
         required_documents="תעודת זכאי / אישור זכאות מהאזור האישי וטופס הרשמה למסגרת הרלוונטית.",
-        official_url="https://shikum.mod.gov.il/benefits/community-and-sport",
+        official_url="https://shikum.mod.gov.il/groups",
     ),
     PublicRightEntry(
         slug="nursing-daily-assistance",
         title="סיוע בעזרת הזולת וליווי יומיומי (מידע פומבי כללי)",
         category="רווחה וקהילה",
         summary=(
-            "סיוע בליווי יומיומי, עזרת הזולת ופתרונות תמיכה לתפקוד עצמאי בבית ובקהילה "
-            "בהתאם לכללי הזכאות הפומביים של אגף השיקום."
+            "סיוע בליווי יומיומי, עזרת הזולת והעסקת מלווה לתפקוד עצמאי בבית ובקהילה "
+            "(טפסי GovForms ייעודיים: nursing@Mod.gov.il / nursingpay@Mod.gov.il)."
         ),
         eligibility_criteria=(
             "נקבע בהתאם לטווח אחוזי הנכות, רמת התפקוד הנדרשת ואישור הגורמים המקצועיים במחוז "
             "השיקום. מידע פרטני מתעדכן באזור האישי."
         ),
-        required_documents="בקשה באזור האישי או מול עובד/ת השיקום ואישורי העסקה/שירות לפי המסלול המאושר.",
-        official_url="https://shikum.mod.gov.il/benefits/daily-assistance",
+        required_documents="טופס GovForms למלווה/העסקה עצמאית או פנייה לעובד/ת השיקום ואישורי העסקה.",
+        official_url="https://shikum.mod.gov.il/rights",
     ),
 )
 
@@ -416,14 +437,19 @@ class RightsKnowledgeBase:
                 """
             )
 
-            # Idempotent upgrade: if any built-in seed slugs are missing (new DB or upgraded DB),
-            # upsert SEED_PUBLIC_RIGHTS without ever deleting or touching custom synced slugs.
-            existing_slugs = {
-                row[0] for row in conn.execute("SELECT slug FROM rights").fetchall()
+            # Idempotent upgrade: seed missing slugs AND upgrade old placeholder /benefits/ URLs
+            # without ever deleting or overwriting custom user-synced slugs.
+            existing = {
+                row[0]: row[1]
+                for row in conn.execute("SELECT slug, official_url FROM rights").fetchall()
             }
-            missing_seed_slugs = {e.slug for e in SEED_PUBLIC_RIGHTS} - existing_slugs
-            if missing_seed_slugs:
-                self.upsert_entries(SEED_PUBLIC_RIGHTS, conn=conn)
+            to_upsert = [
+                e
+                for e in SEED_PUBLIC_RIGHTS
+                if e.slug not in existing or "/benefits/" in existing[e.slug] or "/services/" in existing[e.slug]
+            ]
+            if to_upsert:
+                self.upsert_entries(to_upsert, conn=conn)
 
     def upsert_entries(
         self,

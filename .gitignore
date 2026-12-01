@@ -1,6 +1,7 @@
-# Local browser profile & session data (NEVER commit!)
+# Local browser profile, runtime state & session data (NEVER commit!)
 .browser_profile/
 .draft_screenshots/
+.shikum_state/
 browser_profile/
 draft_screenshots/
 screenshots/

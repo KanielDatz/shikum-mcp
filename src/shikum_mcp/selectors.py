@@ -1,12 +1,17 @@
-"""Centralized selectors & portal URLs for shikum.mod.gov.il.
+"""Centralized selectors & portal URLs for myshikum.mod.gov.il & shikum.mod.gov.il.
+
+Verified against the live React + Material-UI (MUI) personal area (`myshikum.mod.gov.il`)
+and Azure AD B2C sign-in host (`login.myshikum.mod.gov.il`).
 
 Provides an interactive local Playwright inspector/recorder CLI (`shikum-mcp-inspect`)
-so contributors can rapidly verify or update CSS/ARIA selectors when the portal UI changes.
+and read-only selector diagnostics (`--diagnose`) so maintainers can verify or override
+selectors if the portal DOM changes.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import subprocess
@@ -14,45 +19,84 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from shikum_mcp.portal_map import ALLOWED_PORTAL_HOSTS, LOGIN_HOST, PUBLIC_SITE_URL
 
-PORTAL_BASE_URL = "https://shikum.mod.gov.il"
-PERSONAL_AREA_URL = "https://shikum.mod.gov.il/personal-area"
-REIMBURSEMENT_URL = "https://shikum.mod.gov.il/personal-area/reimbursements"
-INQUIRY_URL = "https://shikum.mod.gov.il/personal-area/inquiries"
+PORTAL_BASE_URL = "https://myshikum.mod.gov.il"
+PERSONAL_AREA_URL = "https://myshikum.mod.gov.il/"
+REIMBURSEMENT_URL = "https://myshikum.mod.gov.il/reimbursements"
+QUICK_MEDICAL_EQUIPMENT_REFUND_URL = "https://myshikum.mod.gov.il/refunds/medical-equipment"
+INQUIRY_URL = "https://myshikum.mod.gov.il/universalRequest/3"
+APPLIES_URL = "https://myshikum.mod.gov.il/applies"
+PERSONAL_DETAILS_URL = "https://myshikum.mod.gov.il/personal-details"
+UPDATE_PERSONAL_DETAILS_URL = "https://myshikum.mod.gov.il/requests/update-personal-details/8/18"
+
+# Allowed file extensions observed on /refunds/medical-equipment
+QUICK_REFUND_ACCEPTED_EXTENSIONS: tuple[str, ...] = (
+    ".doc",
+    ".docx",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".pdf",
+    ".tif",
+    ".tiff",
+)
+
+# Observed maxlength on #request-note in universalRequest / generic reimbursement flows
+REQUEST_NOTE_MAX_LENGTH = 500
 
 
 @dataclass(frozen=True)
 class PortalSelectors:
-    """CSS/ARIA selector candidates for the Shikum personal portal.
+    """CSS/ARIA selector candidates for the live React + MUI Shikum personal portal.
 
     Each field holds ordered fallback selectors so minor DOM updates are resilient.
-    Users can override any selector locally via `SHIKUM_SELECTORS_FILE` (JSON).
+    Users can override non-safety selectors locally via `SHIKUM_SELECTORS_FILE` (JSON).
+    Safety denylists (`submit_button_denylist`, `id_number_field_denylist`) are immutable.
     """
 
-    # Indicators that the user is already authenticated in the personal area
+    # Verified logged-in indicators on myshikum.mod.gov.il
     logged_in_indicators: tuple[str, ...] = (
+        "button[aria-label='הצוות שלך']",
         "button:has-text('התנתקות')",
         "a:has-text('התנתקות')",
-        "button:has-text('יציאה')",
+        "a:has-text('פרטים אישיים')",
+        "button:has-text('פרטים אישיים')",
         "[data-testid='user-menu']",
-        ".personal-area-dashboard",
     )
 
-    # Indicators that the page is awaiting manual login / National ID / SMS OTP
+    # Verified login/OTP gate indicators on login.myshikum.mod.gov.il (Azure AD B2C)
     login_page_indicators: tuple[str, ...] = (
-        "text=הזדהות לאומית",
-        "text=כניסה לאזור האישי",
+        "input[placeholder='תעודת זהות (חובה)']",
+        "button:has-text('התחברות עם קוד חד פעמי')",
         "input[name*='otp' i]",
         "input[autocomplete='one-time-code']",
-        "button:has-text('שלח קוד')",
+        "text=הזדהות לאומית",
     )
 
-    # Reimbursement form selectors (draft fill ONLY)
+    # Shared universalRequest / generic reimbursement note & attachment chips
+    request_note: tuple[str, ...] = (
+        "#request-note",
+        "textarea[placeholder*='זה המקום לפרט']",
+        "textarea[name*='note' i]",
+        "textarea[aria-label*='הערות']",
+        "textarea",
+    )
+    attachment_category_chips: tuple[str, ...] = (
+        "button:has-text('חשבונית מס / קבלה')",
+        "button:has-text('המלצת רופא')",
+        "button:has-text('אחר')",
+    )
+
+    # Quick OCR medical equipment reimbursement wizard (/refunds/medical-equipment)
+    quick_medical_equipment_file_input: tuple[str, ...] = (
+        "input#medical-equipment-upload",
+        "input[type='file']",
+    )
+
+    # Reimbursement form selectors (draft fill ONLY; MUI + standard fallbacks)
     reimbursement_category: tuple[str, ...] = (
         "select[name*='category' i]",
-        "mat-select[formcontrolname*='category' i]",
-        "mat-select[aria-label*='קטגוריה']",
-        "mat-select[aria-label*='סוג החזר']",
         "[role='combobox'][aria-label*='קטגוריה']",
         "[role='combobox'][aria-label*='סוג החזר']",
         "[aria-label*='קטגוריה']",
@@ -72,16 +116,19 @@ class PortalSelectors:
         "input[placeholder*='תאריך']",
     )
     reimbursement_notes: tuple[str, ...] = (
+        "#request-note",
+        "textarea[placeholder*='זה המקום לפרט']",
         "textarea[name*='note' i]",
         "textarea[name*='comment' i]",
         "textarea[aria-label*='הערות']",
         "textarea",
     )
     reimbursement_file_input: tuple[str, ...] = (
+        "input#medical-equipment-upload",
         "input[type='file']",
     )
 
-    # Inquiry form selectors (draft fill ONLY)
+    # Inquiry form selectors (universalRequest /3 — draft fill ONLY)
     inquiry_subject: tuple[str, ...] = (
         "input[name*='subject' i]",
         "input[aria-label*='נושא']",
@@ -89,15 +136,14 @@ class PortalSelectors:
     )
     inquiry_category: tuple[str, ...] = (
         "select[name*='category' i]",
-        "mat-select[formcontrolname*='category' i]",
-        "mat-select[aria-label*='תחום']",
-        "mat-select[aria-label*='נושא פנייה']",
         "[role='combobox'][aria-label*='תחום']",
         "[role='combobox'][aria-label*='נושא פנייה']",
         "[aria-label*='תחום']",
         "[aria-label*='נושא פנייה']",
     )
     inquiry_body: tuple[str, ...] = (
+        "#request-note",
+        "textarea[placeholder*='זה המקום לפרט']",
         "textarea[name*='body' i]",
         "textarea[name*='message' i]",
         "textarea[aria-label*='תוכן']",
@@ -107,21 +153,74 @@ class PortalSelectors:
         "input[type='file']",
     )
 
-    # HARD SAFETY DENYLIST: These buttons must NEVER be clicked automatically.
+    # Add-child section inside /requests/update-personal-details/8/18
+    # NOTE: Child ID number (תעודת זהות) is intentionally EXCLUDED (human entry only!)
+    add_child_trigger: tuple[str, ...] = (
+        "button:has-text('הוספת ילד או ילדה')",
+        "text=הוספת ילד או ילדה",
+    )
+    add_child_first_name: tuple[str, ...] = (
+        "input[name*='firstName' i]",
+        "input[aria-label*='שם פרטי']",
+        "input[placeholder*='שם פרטי']",
+    )
+    add_child_last_name: tuple[str, ...] = (
+        "input[name*='lastName' i]",
+        "input[aria-label*='שם משפחה']",
+        "input[placeholder*='שם משפחה']",
+    )
+    add_child_birth_date: tuple[str, ...] = (
+        "input[name*='birthDate' i]",
+        "input[aria-label*='תאריך לידה']",
+        "input[placeholder*='תאריך לידה']",
+        "input[type='date']",
+    )
+
+    # Read-only /applies inquiry tracker row candidates
+    applies_rows: tuple[str, ...] = (
+        "table tbody tr",
+        "[role='row']",
+        ".MuiAccordion-root",
+        "[data-testid*='apply']",
+    )
+
+    # HARD SAFETY DENYLIST #1: Final submission buttons MUST NEVER be clicked automatically.
     submit_button_denylist: tuple[str, ...] = field(
         default=(
+            "button[aria-label='שליחת הבקשה']",
+            "button:has-text('שליחת הבקשה')",
             "button[type='submit']",
             "input[type='submit']",
+            "button:has-text('אישור ושליחה')",
+            "button:has-text('אישור')",
             "button:has-text('שלח')",
             "button:has-text('שליחה')",
             "button:has-text('הגש')",
-            "button:has-text('אישור ושליחה')",
+        )
+    )
+
+    # HARD SAFETY DENYLIST #2: Government ID number / OTP fields MUST NEVER be auto-filled.
+    id_number_field_denylist: tuple[str, ...] = field(
+        default=(
+            "input[placeholder*='תעודת זהות']",
+            "input[aria-label*='תעודת זהות']",
+            "input[name*='identity' i]",
+            "input[id*='identity' i]",
+            "input[name*='tz' i]",
+            "input[name*='otp' i]",
+            "input[autocomplete='one-time-code']",
         )
     )
 
 
+_IMMUTABLE_SAFETY_FIELDS = frozenset({"submit_button_denylist", "id_number_field_denylist"})
+
+
 def load_selectors() -> PortalSelectors:
-    """Load default selectors, optionally overlaid from SHIKUM_SELECTORS_FILE."""
+    """Load default selectors, optionally overlaid from SHIKUM_SELECTORS_FILE.
+
+    Immutable safety denylists can never be weakened or cleared via overrides.
+    """
     default = PortalSelectors()
     override_path = os.environ.get("SHIKUM_SELECTORS_FILE", "").strip()
     if not override_path:
@@ -132,22 +231,22 @@ def load_selectors() -> PortalSelectors:
     data = json.loads(path.read_text(encoding="utf-8"))
     merged = asdict(default)
     for key, val in data.items():
-        if key in merged and key != "submit_button_denylist":
+        if key in merged and key not in _IMMUTABLE_SAFETY_FIELDS:
             if isinstance(val, list):
                 merged[key] = tuple(str(x) for x in val)
     return PortalSelectors(**merged)
 
 
 def run_inspector_cli(argv: list[str] | None = None) -> int:
-    """Launch Playwright codegen/inspector or run read-only selector diagnostics locally."""
+    """Launch Playwright codegen/inspector or read-only selector diagnostics locally."""
     parser = argparse.ArgumentParser(
         prog="shikum-mcp-inspect",
-        description="Inspect, record, or diagnose CSS/ARIA selectors on shikum.mod.gov.il locally.",
+        description="Inspect and record CSS/ARIA selectors on myshikum.mod.gov.il locally.",
     )
     parser.add_argument(
         "--url",
         default=PERSONAL_AREA_URL,
-        help="Portal URL to open in Playwright Inspector or diagnose (default: personal area).",
+        help=f"Portal URL to open in Playwright Inspector (default: {PERSONAL_AREA_URL}).",
     )
     parser.add_argument(
         "--dump-defaults",
@@ -157,7 +256,7 @@ def run_inspector_cli(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--diagnose",
         action="store_true",
-        help="Open the local persistent Chromium profile and check which selectors match (read-only).",
+        help="Run read-only selector diagnostics against --url using the local persistent profile.",
     )
     args = parser.parse_args(argv)
 
@@ -166,7 +265,6 @@ def run_inspector_cli(argv: list[str] | None = None) -> int:
         return 0
 
     if args.diagnose:
-        import asyncio
         from shikum_mcp.browser import ShikumBrowserManager
 
         async def _run_diag() -> dict:
@@ -181,8 +279,28 @@ def run_inspector_cli(argv: list[str] | None = None) -> int:
         return 0
 
     print(
-        "Opening Playwright Inspector locally. Complete login manually if needed, "
-        "then hover/pick elements to copy selectors into your local SHIKUM_SELECTORS_FILE."
+        f"Opening Playwright Inspector locally ({args.url}). Complete Azure B2C login manually "
+        f"on {LOGIN_HOST} if needed, then pick elements to update SHIKUM_SELECTORS_FILE."
     )
     cmd = [sys.executable, "-m", "playwright", "codegen", args.url]
     return subprocess.call(cmd)
+
+
+__all__ = [
+    "ALLOWED_PORTAL_HOSTS",
+    "APPLIES_URL",
+    "INQUIRY_URL",
+    "LOGIN_HOST",
+    "PERSONAL_AREA_URL",
+    "PERSONAL_DETAILS_URL",
+    "PORTAL_BASE_URL",
+    "PUBLIC_SITE_URL",
+    "QUICK_MEDICAL_EQUIPMENT_REFUND_URL",
+    "QUICK_REFUND_ACCEPTED_EXTENSIONS",
+    "REIMBURSEMENT_URL",
+    "REQUEST_NOTE_MAX_LENGTH",
+    "UPDATE_PERSONAL_DETAILS_URL",
+    "PortalSelectors",
+    "load_selectors",
+    "run_inspector_cli",
+]
