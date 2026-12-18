@@ -114,17 +114,22 @@ class PortalSelectors:
         "#continue-button",
         "button.blue.button",
     )
+    # Email flow shows four visible boxes #otp1..#otp4 (RTL: #otp1 is rightmost) and keeps
+    # #verificationCode hidden; the boxes are filled digit by digit (see browser._otp_boxes).
     login_otp_input: tuple[str, ...] = (
+        "#otp1",
         "#verificationCode",
         "input[aria-label='verification Code']",
         "input[autocomplete='one-time-code']",
     )
     login_verify_button: tuple[str, ...] = (
+        "#continue-valid-button",
         "#DisplayControlVerification_but_verify_code",
         "button.verifyCode",
         "button[aria-label='Verify code']",
     )
     login_final_continue_button: tuple[str, ...] = (
+        "#continue-valid-button",
         "#continue[form='attributeVerification']",
         "button#continue",
     )
@@ -271,6 +276,12 @@ class PortalSelectors:
     )
 
     # Read-only /applies inquiry tracker row candidates
+    applies_empty_indicators: tuple[str, ...] = (
+        "text=אין פניות",
+        "text=לא נמצאו פניות",
+        "text=אין לך פניות",
+        "text=לא נמצאו תוצאות",
+    )
     applies_rows: tuple[str, ...] = (
         "div.MuiAccordion-heading",
         "table tbody tr",

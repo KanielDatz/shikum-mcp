@@ -410,9 +410,21 @@ def _extract_text_with_tesseract(path: Path) -> tuple[str, str]:
         except Exception:
             return "", "ocr_pdf_failed"
 
-    img = Image.open(path)
-    text = pytesseract.image_to_string(img, lang="heb+eng").strip()
+    try:
+        img = Image.open(path)
+        text = pytesseract.image_to_string(img, lang="heb+eng").strip()
+    except Exception:
+        return "", "ocr_image_failed"
     return text, "tesseract_image"
+
+
+def _require_local_ollama_url() -> str:
+    base_url = os.environ.get("SHIKUM_OLLAMA_URL", "http://127.0.0.1:11434").strip()
+    if urllib.parse.urlparse(base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError(
+            "Security violation: SHIKUM_OLLAMA_URL must point to localhost / 127.0.0.1 only."
+        )
+    return base_url
 
 
 def _extract_text_with_local_ollama(path: Path) -> tuple[str, str]:
@@ -513,6 +525,9 @@ def parse_receipt(file_path: str) -> ParsedReceipt:
                     "התקינו תוסף ocr (`pip install -e .[ocr]` + tesseract-ocr-heb) או הזינו שדות ידנית."
                 )
     elif suffix in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}:
+        # Refuse a non-local Ollama URL before touching the file at all.
+        if os.environ.get("SHIKUM_OLLAMA_VISION_MODEL", "").strip():
+            _require_local_ollama_url()
         raw_text, method = _extract_text_with_tesseract(path)
         if not raw_text:
             ollama_text, ollama_method = _extract_text_with_local_ollama(path)

@@ -33,8 +33,9 @@ mcp = _MCPServer(
         "configuration and requests a one-time code; when it returns status 'otp_required', ask "
         "the account holder for the code and pass it to submit_login_otp. Never ask for or repeat "
         "the ID number in chat. SENDING: submit_reimbursement, submit_quick_medical_equipment_refund "
-        "and submit_inquiry actually send the request and return the portal's request number; "
-        "prepare_* tools only fill a draft. Identical receipts are not sent twice unless "
+        "and submit_inquiry first fill the form and return a screenshot (status "
+        "'awaiting_confirmation'); show it to the account holder and only after they approve call "
+        "the same tool again with confirm=True to send. prepare_* tools only fill a draft. Identical receipts are not sent twice unless "
         "allow_duplicate=True. Never fill a spouse's or child's ID number. "
         "Never ask for medical diagnoses or sensitive PHI."
     ),
@@ -121,6 +122,18 @@ async def prepare_reimbursement_draft(
     return draft.to_dict()
 
 
+def _confirmation_gate(result: dict[str, Any], confirm: bool) -> dict[str, Any]:
+    """Mark an unconfirmed fill as waiting for the account holder's go-ahead."""
+    if not confirm and result.get("status") == "draft_ready_awaiting_manual_submit":
+        result["status"] = "awaiting_confirmation"
+        result["message"] = (
+            "הטופס מולא ולא נשלח. הצג לבעל החשבון את צילום המסך והפרטים, ואם אישר "
+            "קרא שוב לאותו כלי עם אותם פרמטרים ו-confirm=True."
+        )
+        result["manual_steps_required"] = ["אישור בעל החשבון, ואז קריאה חוזרת עם confirm=True."]
+    return result
+
+
 @mcp.tool()
 async def submit_reimbursement(
     file_path: str,
@@ -131,8 +144,14 @@ async def submit_reimbursement(
     subcategory: str = "",
     attachment_type: str = "חשבונית מס / קבלה",
     allow_duplicate: bool = False,
+    confirm: bool = False,
 ) -> dict[str, Any]:
-    """Fill AND SEND a reimbursement request on myshikum.mod.gov.il/reimbursements.
+    """Fill a reimbursement request on myshikum.mod.gov.il/reimbursements; send it only with confirm=True.
+
+    Two steps, because a sent request cannot be undone:
+    1. Call with confirm=False (default): fills the form, returns status
+       'awaiting_confirmation' and a screenshot. Show it to the account holder.
+    2. After they say to send, call again with the same arguments and confirm=True.
 
     Pass both category (e.g. 'תרופות, ציוד וטיפול רפואי') and subcategory
     (e.g. 'ציוד ואביזרי עזר'): the form opens only after the subtopic is chosen.
@@ -153,25 +172,28 @@ async def submit_reimbursement(
         notes=notes,
         subcategory=subcategory,
         attachment_type=attachment_type,
-        submit=True,
+        submit=confirm,
         allow_duplicate=allow_duplicate,
     )
-    return result.to_dict()
+    return _confirmation_gate(result.to_dict(), confirm)
 
 
 @mcp.tool()
 async def submit_quick_medical_equipment_refund(
-    file_path: str, allow_duplicate: bool = False
+    file_path: str, allow_duplicate: bool = False, confirm: bool = False
 ) -> dict[str, Any]:
-    """Upload AND SEND a single medical-equipment invoice via the /refunds/medical-equipment wizard.
+    """Upload a medical-equipment invoice via /refunds/medical-equipment; send only with confirm=True.
+
+    First call without confirm returns 'awaiting_confirmation' with a screenshot; call again with
+    confirm=True after the account holder approves.
 
     Uploads the invoice, lets the portal OCR it, steps through 'המשך', clicks the final send
     button and returns the confirmation. Duplicate receipts are skipped unless allow_duplicate=True.
     """
     result = await _get_browser().prepare_quick_medical_equipment_refund(
-        file_path=file_path, submit=True, allow_duplicate=allow_duplicate
+        file_path=file_path, submit=confirm, allow_duplicate=allow_duplicate
     )
-    return result.to_dict()
+    return _confirmation_gate(result.to_dict(), confirm)
 
 
 @mcp.tool()
@@ -182,8 +204,12 @@ async def submit_inquiry(
     attachment_paths: list[str] | None = None,
     subcategory: str = "",
     attachment_type: str = "אחר",
+    confirm: bool = False,
 ) -> dict[str, Any]:
-    """Fill AND SEND an inquiry on myshikum.mod.gov.il/universalRequest/3.
+    """Fill an inquiry on myshikum.mod.gov.il/universalRequest/3; send only with confirm=True.
+
+    First call without confirm returns 'awaiting_confirmation' with a screenshot; call again with
+    confirm=True after the account holder approves.
 
     Returns status 'submitted' with request_number when the portal confirms.
     """
@@ -194,9 +220,9 @@ async def submit_inquiry(
         attachment_paths=attachment_paths or [],
         subcategory=subcategory,
         attachment_type=attachment_type,
-        submit=True,
+        submit=confirm,
     )
-    return result.to_dict()
+    return _confirmation_gate(result.to_dict(), confirm)
 
 
 @mcp.tool()
@@ -306,37 +332,90 @@ def lookup_portal_action(query: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def search_public_rights(query: str, category: str | None = None) -> dict[str, Any]:
-    """Search the local SQLite FTS5 knowledge base of public shikum.mod.gov.il rights.
+def search_public_rights(query: str, category: str | None = None, limit: int = 8) -> dict[str, Any]:
+    """Search the public shikum.mod.gov.il knowledge base (whole site, crawled locally).
 
-    Zero-PHI: accepts only general non-identifying eligibility topics (e.g. הבראה,
-    לימודים, דיור, רכב, החזרי הוצאות, מעון/צהרון) and returns public eligibility rules,
-    required documents, and verified official shikum.mod.gov.il links.
+    Use for any question about rights, eligibility, amounts, documents or procedures, e.g.
+    'זכויות קטיעת רגל', 'רכב רפואי', 'מענק ביגוד', 'השתתפות בשכר דירה', 'הבראה'.
+    `site_results` are page sections from the official site with a snippet, the section text
+    and the official URL: quote them and link the URL. `results` are short curated summaries.
+    Amounts change: mention `page_updated` / `crawled_at` and link the page for the current figure.
+    Use get_public_page for the full text of one page.
     """
     kb = _get_rights_kb()
+    if kb.semantic_status() == "not_built":
+        kb.start_background_build()
+    site_results = kb.search_site(query=query, category=category, limit=limit)
     results = kb.search(query=query, category=category)
     return {
         "disclaimer": DISCLAIMER_HE,
-        "privacy_notice": "חיפוש זה מתבצע מקומית על מאגר זכויות פומבי בלבד ואינו שומר או שולח מידע רפואי.",
+        "privacy_notice": "חיפוש מקומי במידע פומבי בלבד. אינו שומר או שולח מידע אישי או רפואי.",
         "query": query,
         "category": category,
-        "count": len(results),
-        "available_categories": kb.list_categories(),
+        "count": len(site_results) + len(results),
+        "site_results": site_results,
         "results": results,
+        "corpus": {k: v for k, v in kb.site_stats().items() if k != "pages_by_category"},
+        "semantic_index": kb.semantic_status(),
     }
 
 
 @mcp.tool()
-def list_public_rights_categories() -> dict[str, Any]:
-    """List all public rights categories available in the local SQLite FTS5 database.
+def ask_public_rights(question: str, k: int = 6, category: str | None = None) -> dict[str, Any]:
+    """RAG retrieval over the public shikum.mod.gov.il site: the best passages for a question.
 
-    Zero-PHI: returns only public category names and entry counts stored locally.
+    Ask in natural language, Hebrew or English ('מגיע לי משהו על ביגוד?', 'help with rent').
+    Returns `context`: numbered passages [1]..[k], each with title, date and official URL, and
+    `sources`. Answer ONLY from the context, cite as [n], link the URL, give dates for amounts,
+    and say so if the context does not answer the question.
+    Retrieval is hybrid (keyword + meaning) once the local embedding index is built (it builds
+    itself in the background on first use when the `rag` extra is installed), keyword-only before.
     """
+    out = _get_rights_kb().retrieve(question, k=max(1, min(int(k), 15)), category=category)
+    out.pop("hits", None)
+    out["disclaimer"] = DISCLAIMER_HE
+    out["privacy_notice"] = "חיפוש מקומי במידע פומבי בלבד. השאלה אינה נשלחת לשום שרת."
+    return out
+
+
+@mcp.tool()
+def get_public_page(page: str) -> dict[str, Any]:
+    """Return the full text of one public shikum.mod.gov.il page, section by section.
+
+    `page` may be a URL (https://shikum.mod.gov.il/rights/injury-type/leg-amputee), a path
+    (/rights/injury-type/leg-amputee) or part of a title ('קטיעת רגל').
+    Injury-type guides live under /rights/injury-type/: head, mental, visual-impairment,
+    arm-amputee, leg-amputee, paralysis, burns, hearing-impairment.
+    """
+    found = _get_rights_kb().get_page(page)
+    if found is None:
+        return {"found": False, "page": page, "hint": "נסה search_public_rights או list_public_pages."}
+    found["found"] = True
+    found["disclaimer"] = DISCLAIMER_HE
+    return found
+
+
+@mcp.tool()
+def list_public_pages(category: str | None = None, limit: int = 200) -> dict[str, Any]:
+    """List crawled public pages (title, URL, description), optionally by category or section.
+
+    Sections: rights, medical, rehabilitation, payments, housing, family, transportation, study,
+    recognition, groups, hotels, calculators, contactus, updates, about.
+    """
+    kb = _get_rights_kb()
+    pages = kb.list_pages(category=category, limit=limit)
+    return {"category": category, "count": len(pages), "pages": pages, "disclaimer": DISCLAIMER_HE}
+
+
+@mcp.tool()
+def list_public_rights_categories() -> dict[str, Any]:
+    """List knowledge-base categories: crawled site pages per category plus curated entries."""
     kb = _get_rights_kb()
     counts = kb.category_counts()
     return {
         "disclaimer": DISCLAIMER_HE,
-        "privacy_notice": "קטגוריות זכויות פומביות בלבד מהמאגר המקומי — ללא מידע אישי או רפואי.",
+        "privacy_notice": "קטגוריות של מידע פומבי בלבד — ללא מידע אישי או רפואי.",
+        "site": kb.site_stats(),
         "categories": kb.list_categories(),
         "counts": counts,
         "total_entries": sum(counts.values()),

@@ -8,6 +8,7 @@ from shikum_mcp.server import (
     list_public_rights_categories,
     mcp,
     parse_receipt,
+    ask_public_rights,
     search_public_rights,
 )
 
@@ -26,12 +27,15 @@ def test_mcp_exposes_all_required_and_recon_tools():
         "list_request_taxonomy",
         "lookup_portal_action",
         "search_public_rights",
+        "ask_public_rights",
         "list_public_rights_categories",
         "check_portal_selectors",
         "submit_login_otp",
         "submit_reimbursement",
         "submit_quick_medical_equipment_refund",
         "submit_inquiry",
+        "get_public_page",
+        "list_public_pages",
     }
     assert expected.issubset(tool_names)
 
@@ -44,8 +48,21 @@ def test_search_public_rights_tool_includes_disclaimer(tmp_path: Path, monkeypat
     out = search_public_rights("דיור שכר דירה")
     assert out["disclaimer"] == DISCLAIMER_HE
     assert out["count"] >= 1
-    assert isinstance(out["available_categories"], list)
-    assert len(out["available_categories"]) >= 10
+    assert isinstance(out["site_results"], list)
+    assert isinstance(out["results"], list) and out["results"]
+    assert "pages" in out["corpus"]
+
+
+def test_ask_public_rights_returns_citable_context(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SHIKUM_RIGHTS_DB", str(tmp_path / "test_ask.db"))
+    import shikum_mcp.server as srv
+
+    srv._rights_kb = None
+    out = ask_public_rights("מענק ביגוד", k=3)
+    assert out["retrieval"] == "keyword" and out["semantic_index"] == "unavailable"
+    assert out["context"].startswith("[1] ")
+    assert len(out["sources"]) == 3 and out["sources"][0]["url"].startswith("https://shikum.mod.gov.il/")
+    assert "hits" not in out
 
 
 def test_list_public_rights_categories_tool(tmp_path: Path, monkeypatch):

@@ -1,22 +1,28 @@
-"""Local SQLite FTS5 public rights knowledge base (Phase B, Zero-PHI).
+"""Local SQLite FTS5 public rights knowledge base (Zero-PHI).
 
-Stores only general public eligibility guides from shikum.mod.gov.il so users
-can query eligibility rules, required documents, and official links locally
-without ever exposing medical diagnoses or personal health information.
+Two sources, both public:
+1. A curated baseline of eligibility summaries (`SEED_PUBLIC_RIGHTS`).
+2. The full public shikum.mod.gov.il site, crawled by `site_crawler` into the bundled
+   `data/site_corpus.jsonl.gz` and indexed per page section, so answers can quote the
+   exact paragraph and link back to the official page.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sqlite3
+import threading
 import urllib.request
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+
+from shikum_mcp.site_crawler import DEFAULT_CORPUS_PATH, SitePage, load_corpus
 
 
 @dataclass(frozen=True)
@@ -367,13 +373,416 @@ def default_db_path() -> Path:
     return (Path.cwd() / "data" / "public_rights.db").resolve()
 
 
+_HEB_PREFIXES = "בהוכלמש"
+
+
+# Question words that match almost every page; dropped unless the query has nothing else.
+_STOPWORDS = {
+    # Hebrew
+    "איך", "מה", "מתי", "למה", "האם", "מי", "איפה", "כמה", "יש", "אין", "לי", "לך", "לו", "לה",
+    "לנו", "אני", "אתה", "את", "הוא", "היא", "של", "על", "עם", "אל", "גם", "רק", "כל", "זה", "זאת",
+    "מגיע", "מגיעה", "מגיעים", "אפשר", "רוצה", "צריך", "צריכה", "מקבלים", "לקבל", "מקבל", "עזרה",
+    "קיבלתי", "שלי", "או", "אם", "כי", "לא", "כן", "הרבה", "משהו", "בבקשה",
+    # English
+    "the", "a", "an", "i", "my", "me", "is", "are", "can", "what", "how", "do", "does", "get",
+    "for", "to", "of", "and", "or", "in", "on", "with", "help", "lost", "need", "want", "please",
+}
+
+
+def _query_tokens(query: str) -> list[str]:
+    clean_q = re.sub(r"[^\w\u0590-\u05FF\s]", " ", query).strip()
+    tokens = [t for t in clean_q.split() if len(t) >= 2]
+    content = [t for t in tokens if t.lower() not in _STOPWORDS]
+    return content or tokens
+
+
+def _fts_expression(tokens: list[str]) -> str:
+    """OR of prefix terms, adding the form without a Hebrew one-letter prefix (להבראה -> הבראה)."""
+    terms: list[str] = []
+    for t in tokens:
+        terms.append(f'"{t}"*')
+        if len(t) >= 4 and t[0] in _HEB_PREFIXES:
+            terms.append(f'"{t[1:]}"*')
+    return " OR ".join(dict.fromkeys(terms))
+
+
 class RightsKnowledgeBase:
     """Local SQLite FTS5 store for public Shikum eligibility information."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(
+        self, db_path: Path | None = None, corpus_path: Path | None = None, embedder: Any = None
+    ) -> None:
         self.db_path = db_path or default_db_path()
+        self.corpus_path = corpus_path or DEFAULT_CORPUS_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._vector_index: Any = None
+        self._embedder_override: Any = embedder
+        self._build_thread: threading.Thread | None = None
+        self._build_lock = threading.Lock()
+        self._build_error = ""
         self._init_db()
+        self._init_site_index()
+
+    # ---------------- full-site corpus ----------------
+
+    def _corpus_signature(self) -> str:
+        if not self.corpus_path.exists():
+            return ""
+        h = hashlib.sha256()
+        h.update(self.corpus_path.read_bytes())
+        return h.hexdigest()
+
+    def _init_site_index(self) -> None:
+        with self._connect() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS kb_meta (key TEXT PRIMARY KEY, value TEXT)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS site_pages (
+                    id INTEGER PRIMARY KEY,
+                    url TEXT UNIQUE NOT NULL,
+                    path TEXT NOT NULL,
+                    section TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    lastmod TEXT NOT NULL,
+                    crawled_at TEXT NOT NULL,
+                    links_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS site_sections (
+                    id INTEGER PRIMARY KEY,
+                    page_id INTEGER NOT NULL,
+                    ord INTEGER NOT NULL,
+                    heading TEXT NOT NULL,
+                    text TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS site_fts USING fts5(
+                    title, heading, text, category,
+                    section_id UNINDEXED,
+                    tokenize='unicode61'
+                )
+                """
+            )
+            sig = self._corpus_signature()
+            row = conn.execute("SELECT value FROM kb_meta WHERE key='corpus_signature'").fetchone()
+            if row is not None and row[0] == sig:
+                return
+            pages = load_corpus(self.corpus_path) if sig else []
+            self._load_site_pages(conn, pages)
+            conn.execute(
+                "INSERT INTO kb_meta(key, value) VALUES('corpus_signature', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (sig,),
+            )
+
+    @staticmethod
+    def _load_site_pages(conn: sqlite3.Connection, pages: list[SitePage]) -> None:
+        conn.execute("DELETE FROM site_fts")
+        conn.execute("DELETE FROM site_sections")
+        conn.execute("DELETE FROM site_pages")
+        seen: set[str] = set()
+        for p in pages:
+            if p.url in seen:
+                continue
+            seen.add(p.url)
+            cur = conn.execute(
+                """
+                INSERT INTO site_pages(url, path, section, category, title, description, lastmod, crawled_at, links_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    p.url, p.path, p.section, p.category, p.title, p.description,
+                    p.lastmod, p.crawled_at, json.dumps(p.links, ensure_ascii=False),
+                ),
+            )
+            page_id = cur.lastrowid
+            for i, sec in enumerate(p.sections):
+                scur = conn.execute(
+                    "INSERT INTO site_sections(page_id, ord, heading, text) VALUES (?, ?, ?, ?)",
+                    (page_id, i, sec.heading, sec.text),
+                )
+                conn.execute(
+                    "INSERT INTO site_fts(title, heading, text, category, section_id) VALUES (?, ?, ?, ?, ?)",
+                    (p.title, sec.heading, sec.text, p.category, scur.lastrowid),
+                )
+
+    def site_stats(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            pages = conn.execute("SELECT COUNT(*) FROM site_pages").fetchone()[0]
+            sections = conn.execute("SELECT COUNT(*) FROM site_sections").fetchone()[0]
+            crawled = conn.execute("SELECT MAX(crawled_at) FROM site_pages").fetchone()[0]
+            by_cat = {
+                str(r[0]): int(r[1])
+                for r in conn.execute(
+                    "SELECT category, COUNT(*) FROM site_pages GROUP BY category ORDER BY category"
+                ).fetchall()
+            }
+        return {"pages": pages, "sections": sections, "crawled_at": crawled, "pages_by_category": by_cat}
+
+    # ---------------- retrieval (keyword + optional embeddings) ----------------
+
+    def _keyword_hits(self, query: str, category: str | None, n: int) -> list[tuple[int, str]]:
+        """(section_id, snippet) ranked by weighted bm25."""
+        tokens = _query_tokens(query)
+        if not tokens:
+            return []
+        sql = """
+            SELECT s.id AS sid,
+                   snippet(site_fts, 2, '«', '»', ' … ', 40) AS snippet,
+                   bm25(site_fts, 6.0, 4.0, 1.0, 1.0)
+                     -- bm25 is negative: scaling toward 0 ranks news/groups/hotels lower
+                     * CASE WHEN p.section IN ('updates', 'groups', 'hotels') THEN 0.6 ELSE 1.0 END
+                     -- numeric root pages (/1433) repeat the /rights guides: prefer the guide
+                     * CASE WHEN p.section GLOB '[0-9]*' THEN 0.9 ELSE 1.0 END AS rank
+            FROM site_fts
+            JOIN site_sections s ON s.id = site_fts.section_id
+            JOIN site_pages p ON p.id = s.page_id
+            WHERE site_fts MATCH ?
+        """
+        params: list[Any] = [_fts_expression(tokens)]
+        if category:
+            sql += " AND (p.category LIKE ? OR p.section = ?)"
+            params += [f"%{category}%", category]
+        sql += " ORDER BY rank LIMIT ?"
+        params.append(n)
+        with self._connect() as conn:
+            return [(int(r["sid"]), r["snippet"]) for r in conn.execute(sql, params).fetchall()]
+
+    def _vectors(self) -> Any:
+        if self._vector_index is None:
+            from shikum_mcp.rag import VectorIndex
+
+            self._vector_index = VectorIndex(self._connect, self._corpus_signature())
+        return self._vector_index
+
+    def _embedder(self) -> Any:
+        """Loads the model (downloads it on first use): call only off the request path or when ready."""
+        if self._embedder_override is not None:
+            return self._embedder_override
+        from shikum_mcp.rag import default_embedder
+
+        return default_embedder()
+
+    def _model_name(self) -> str | None:
+        if self._embedder_override is not None:
+            return str(self._embedder_override.name)
+        from shikum_mcp.rag import semantic_model_name
+
+        return semantic_model_name()
+
+    def semantic_status(self) -> str:
+        """ready | building | not_built | failed | unavailable (rag extra missing or disabled)."""
+        if self._build_thread is not None and self._build_thread.is_alive():
+            return "building"
+        if self._build_error:
+            return "failed"
+        name = self._model_name()
+        if name is None:
+            return "unavailable"
+        try:
+            return "ready" if self._vectors().is_built(name) else "not_built"
+        except Exception:
+            return "unavailable"
+
+    def build_vectors(self, log: Any = None, force: bool = False) -> int:
+        name = self._model_name()
+        if name is None:
+            return 0
+        vi = self._vectors()
+        with self._build_lock:
+            if not force and vi.is_built(name):
+                return 0
+            emb = self._embedder()
+            if emb is None:
+                raise RuntimeError("embedding model could not be loaded")
+            return vi.build(emb, log=log)
+
+    def start_background_build(self) -> str:
+        """Embed the corpus in a background thread so tool calls never block on it."""
+        status = self.semantic_status()
+        if status != "not_built":
+            return status
+
+        def run() -> None:
+            try:
+                self.build_vectors()
+            except Exception as exc:  # model download blocked, out of disk, ...
+                self._build_error = f"{type(exc).__name__}: {exc}"
+
+        self._build_thread = threading.Thread(target=run, name="shikum-embed", daemon=True)
+        self._build_thread.start()
+        return "building"
+
+    def _semantic_hits(self, query: str, n: int) -> list[tuple[int, str]]:
+        if self.semantic_status() != "ready":
+            return []
+        try:
+            emb = self._embedder()
+            return [(sid, passage) for sid, _score, passage in self._vectors().search(emb, query, n)]
+        except Exception:
+            return []
+
+    def search_site(
+        self, query: str, category: str | None = None, limit: int = 8, mode: str = "hybrid"
+    ) -> list[dict[str, Any]]:
+        """Search the crawled site per section; returns text + official URL.
+
+        mode: "hybrid" (keyword + meaning, fused), "keyword", or "semantic".
+        Falls back to keyword when embeddings are not available.
+        """
+        from shikum_mcp.rag import rrf_merge
+
+        pool = limit * 6
+        kw = self._keyword_hits(query, category, pool) if mode != "semantic" else []
+        sem = self._semantic_hits(query, pool) if mode != "keyword" else []
+        snippets: dict[int, str] = {}
+        for sid, snip in kw:
+            snippets.setdefault(sid, snip)
+        matched_by: dict[int, set[str]] = {}
+        for sid, _ in kw:
+            matched_by.setdefault(sid, set()).add("keyword")
+        for sid, _ in sem:
+            matched_by.setdefault(sid, set()).add("meaning")
+        ranked = [sid for sid, _ in rrf_merge([[s for s, _ in kw], [s for s, _ in sem]])]
+        if not ranked:
+            return []
+
+        marks = ",".join("?" * len(ranked))
+        with self._connect() as conn:
+            rows = {
+                int(r["sid"]): r
+                for r in conn.execute(
+                    f"""
+                    SELECT s.id AS sid, s.heading, s.text, p.title, p.url, p.category, p.section,
+                           p.lastmod, p.crawled_at
+                    FROM site_sections s JOIN site_pages p ON p.id = s.page_id
+                    WHERE s.id IN ({marks})
+                    """,
+                    ranked,
+                ).fetchall()
+            }
+        if sem:
+            # Re-apply the soft penalties to the fused list (keyword ranking already has them)
+            def weight(sid: int) -> float:
+                sec = rows[sid]["section"] if sid in rows else ""
+                return 0.6 if sec in ("updates", "groups", "hotels") else 1.0
+
+            pos = {sid: i for i, sid in enumerate(ranked)}
+            ranked.sort(key=lambda sid: pos[sid] / weight(sid))
+
+        out: list[dict[str, Any]] = []
+        per_page: dict[str, int] = {}
+        seen_text: set[str] = set()
+        for sid in ranked:
+            r = rows.get(sid)
+            if r is None:
+                continue
+            if category and category not in r["category"] and r["section"] != category:
+                continue
+            # The site repeats identical sections across pages: show each paragraph once
+            key = re.sub(r"\s+", " ", r["text"])[:400]
+            if key in seen_text:
+                continue
+            seen_text.add(key)
+            # At most 2 sections per page so one long page does not crowd out the rest
+            if per_page.get(r["url"], 0) >= 2:
+                continue
+            per_page[r["url"]] = per_page.get(r["url"], 0) + 1
+            text = r["text"]
+            out.append(
+                {
+                    "page_title": r["title"],
+                    "section": r["heading"],
+                    "snippet": snippets.get(sid) or text[:240],
+                    "text": text if len(text) <= 1500 else text[:1500] + " …",
+                    "official_url": r["url"],
+                    "category": r["category"],
+                    "page_updated": r["lastmod"],
+                    "crawled_at": r["crawled_at"],
+                    "matched_by": sorted(matched_by.get(sid, set())),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+    def retrieve(self, question: str, k: int = 6, category: str | None = None) -> dict[str, Any]:
+        """RAG-ready answer context: numbered passages to cite as [n], plus their sources."""
+        from shikum_mcp.rag import format_context
+
+        status = self.semantic_status()
+        if status == "not_built":
+            status = self.start_background_build()
+        out_status = status
+        if status == "failed":
+            out_status = f"failed: {self._build_error}"
+        hits = self.search_site(question, category=category, limit=k)
+        return {
+            "question": question,
+            "retrieval": "hybrid" if status == "ready" else "keyword",
+            "semantic_index": out_status,
+            "context": format_context(hits),
+            "sources": [
+                {
+                    "n": i,
+                    "title": h["page_title"],
+                    "section": h["section"],
+                    "url": h["official_url"],
+                    "page_updated": h["page_updated"],
+                }
+                for i, h in enumerate(hits, 1)
+            ],
+            "hits": hits,
+        }
+
+    def get_page(self, ref: str) -> dict[str, Any] | None:
+        """Full page by URL, path, or (partial) title."""
+        ref = ref.strip()
+        with self._connect() as conn:
+            row = None
+            if ref.startswith("http"):
+                row = conn.execute("SELECT * FROM site_pages WHERE url = ?", (ref,)).fetchone()
+            if row is None and ref.startswith("/"):
+                row = conn.execute("SELECT * FROM site_pages WHERE path = ?", (ref.rstrip("/") or "/",)).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT * FROM site_pages WHERE title = ? OR title LIKE ? ORDER BY length(title) LIMIT 1",
+                    (ref, f"%{ref}%"),
+                ).fetchone()
+            if row is None:
+                return None
+            sections = conn.execute(
+                "SELECT heading, text FROM site_sections WHERE page_id = ? ORDER BY ord", (row["id"],)
+            ).fetchall()
+        return {
+            "title": row["title"],
+            "official_url": row["url"],
+            "category": row["category"],
+            "description": row["description"],
+            "page_updated": row["lastmod"],
+            "crawled_at": row["crawled_at"],
+            "sections": [{"heading": s["heading"], "text": s["text"]} for s in sections],
+            "external_links": json.loads(row["links_json"]),
+        }
+
+    def list_pages(self, category: str | None = None, limit: int = 200) -> list[dict[str, str]]:
+        sql = "SELECT title, url, category, description FROM site_pages"
+        params: list[Any] = []
+        if category:
+            sql += " WHERE category LIKE ? OR section = ? OR path LIKE ?"
+            params += [f"%{category}%", category, f"/{category}%"]
+        sql += " ORDER BY path LIMIT ?"
+        params.append(limit)
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path))

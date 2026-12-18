@@ -38,6 +38,7 @@ class FakeElement:
     autocomplete: str = ""
     text: str = ""
     visible: bool = True
+    enabled: bool = True
     is_submit: bool = False
     value: Any = None
     files: Any = None
@@ -66,6 +67,9 @@ class FakeLocator:
 
     async def is_visible(self) -> bool:
         return bool(self._el is not None and self._el.visible)
+
+    async def is_enabled(self) -> bool:
+        return bool(self._el is not None and self._el.enabled)
 
     async def all_inner_texts(self) -> list[str]:
         if self._el is None:

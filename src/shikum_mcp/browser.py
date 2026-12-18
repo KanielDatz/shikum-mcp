@@ -26,7 +26,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from shikum_mcp import DISCLAIMER_HE
 from shikum_mcp.credentials import CredentialsError, load_login_credentials
@@ -140,6 +140,57 @@ def _env_flag(name: str, default: bool) -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+def _proxy_from_env() -> dict[str, str] | None:
+    """Playwright proxy settings from SHIKUM_PROXY, else HTTPS_PROXY / https_proxy.
+
+    Chromium ignores credentials embedded in a proxy URL, so they are split out and passed
+    as username/password. SHIKUM_PROXY=none disables the proxy.
+    """
+    raw = os.environ.get("SHIKUM_PROXY", "").strip()
+    if raw.lower() in {"none", "off", "0"}:
+        return None
+    if not raw:
+        raw = (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = "http://" + raw
+    parsed = urlparse(raw)
+    if not parsed.hostname:
+        return None
+    server = f"{parsed.scheme}://{parsed.hostname}" + (f":{parsed.port}" if parsed.port else "")
+    proxy: dict[str, str] = {"server": server}
+    if parsed.username:
+        proxy["username"] = unquote(parsed.username)
+    if parsed.password:
+        proxy["password"] = unquote(parsed.password)
+    bypass = (os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or "").strip()
+    if bypass:
+        proxy["bypass"] = bypass
+    return proxy
+
+
+def browser_launch_options(user_data_dir: str) -> dict[str, Any]:
+    """Keyword arguments for chromium.launch_persistent_context, built from the environment."""
+    opts: dict[str, Any] = {
+        "user_data_dir": user_data_dir,
+        "headless": _env_flag("SHIKUM_HEADLESS", False),
+        "locale": "he-IL",
+        "viewport": {"width": 1280, "height": 900},
+    }
+    exe = os.environ.get("SHIKUM_CHROMIUM_PATH", "").strip()
+    if exe:
+        opts["executable_path"] = exe
+    if _env_flag("SHIKUM_NO_SANDBOX", False):
+        opts["args"] = ["--no-sandbox"]
+    proxy = _proxy_from_env()
+    if proxy:
+        opts["proxy"] = proxy
+    if _env_flag("SHIKUM_IGNORE_HTTPS_ERRORS", False):
+        opts["ignore_https_errors"] = True
+    return opts
+
+
 def auto_submit_enabled() -> bool:
     """Global kill switch: SHIKUM_AUTO_SUBMIT=0 forces every action to stay a draft."""
     return _env_flag("SHIKUM_AUTO_SUBMIT", True)
@@ -236,10 +287,7 @@ class ShikumBrowserManager:
 
         # Visible by default; SHIKUM_HEADLESS=1 for unattended assistant use.
         self._context = await self._pw.chromium.launch_persistent_context(
-            user_data_dir=str(self.profile_dir),
-            headless=_env_flag("SHIKUM_HEADLESS", False),
-            locale="he-IL",
-            viewport={"width": 1280, "height": 900},
+            **browser_launch_options(str(self.profile_dir))
         )
         self._page = (
             self._context.pages[0]
@@ -312,15 +360,65 @@ class ShikumBrowserManager:
         await loc.fill(value)
         return True
 
-    async def _click_login_control(self, page: Any, candidates: tuple[str, ...]) -> bool:
-        """Click a control on the login host only (send-code / verify / method choice)."""
+    async def _click_login_control(
+        self, page: Any, candidates: tuple[str, ...], require_enabled: bool = False
+    ) -> str | None:
+        """Click the first visible (and, if asked, enabled) control on the login host only.
+
+        Returns the selector that was clicked, or None.
+        """
         if not await self._on_login_host(page):
-            return False
-        loc = await self._first_visible(page, candidates)
-        if loc is None:
-            return False
-        await loc.click()
-        return True
+            return None
+        for selector in candidates:
+            loc = page.locator(selector).first
+            try:
+                if not (await loc.count() > 0 and await loc.is_visible()):
+                    continue
+                if require_enabled and hasattr(loc, "is_enabled") and not await loc.is_enabled():
+                    continue
+            except Exception:
+                continue
+            await loc.click()
+            return selector
+        return None
+
+    async def _otp_boxes(self, page: Any, max_boxes: int = 8) -> list[Any]:
+        """Visible one-digit boxes #otp1, #otp2, ... (stops at the first missing one).
+
+        Probing ids in order avoids the #otp-phone / #otp-email radios.
+        """
+        boxes: list[Any] = []
+        for i in range(1, max_boxes + 1):
+            loc = page.locator(f"#otp{i}").first
+            try:
+                if await loc.count() > 0 and await loc.is_visible():
+                    boxes.append(loc)
+                    continue
+            except Exception:
+                pass
+            break
+        return boxes
+
+    async def _otp_entry_visible(self, page: Any) -> bool:
+        if await self._otp_boxes(page):
+            return True
+        return await self._first_visible(page, self.selectors.login_otp_input) is not None
+
+    async def _fill_otp(self, page: Any, code: str) -> str:
+        """Type the code into the digit boxes, or the single field. Returns a status word."""
+        if not await self._on_login_host(page):
+            return "not_on_login_host"
+        boxes = await self._otp_boxes(page)
+        if boxes:
+            if len(boxes) != len(code):
+                return f"length_mismatch:{len(boxes)}"
+            # Page is RTL (#otp1 rightmost); digits typed in order otp1..otpN are accepted.
+            for box, digit in zip(boxes, code):
+                await box.fill(digit)
+            return "boxes"
+        if await self._fill_login_input(page, self.selectors.login_otp_input, code):
+            return "single"
+        return "not_found"
 
     async def _visible_error_text(self, page: Any, candidates: tuple[str, ...]) -> str:
         loc = await self._first_visible(page, candidates)
@@ -356,7 +454,7 @@ class ShikumBrowserManager:
         sel = self.selectors
 
         # If the OTP field is already showing (code requested earlier), do not resend.
-        if await self._first_visible(page, sel.login_otp_input) is not None and self._otp_pending:
+        if self._otp_pending and await self._otp_entry_visible(page):
             return {
                 "authenticated": False,
                 "status": "otp_required",
@@ -364,8 +462,16 @@ class ShikumBrowserManager:
                 "message": "קוד חד פעמי כבר נשלח. העבר אותו ל-submit_login_otp.",
             }
 
-        # Screen 1: ID number, then 'התחברות עם קוד חד פעמי'
-        if not await self._fill_login_input(page, sel.login_id_input, creds.id_number):
+        # Screen 1: ID number, then 'התחברות עם קוד חד פעמי'.
+        # The B2C page is a slow SPA: wait for the field, and reload once before giving up.
+        id_ready = await self._wait_visible(page, sel.login_id_input, 20_000)
+        if id_ready is None:
+            steps.append("login_page_reloaded")
+            await page.goto(PERSONAL_AREA_URL, wait_until="domcontentloaded", timeout=30_000)
+            if await self._wait_for_auth_state(page, seconds=15) == "logged_in":
+                return {"authenticated": True, "status": "logged_in", "steps": steps}
+            id_ready = await self._wait_visible(page, sel.login_id_input, 20_000)
+        if id_ready is None or not await self._fill_login_input(page, sel.login_id_input, creds.id_number):
             return {
                 "authenticated": False,
                 "status": "login_form_not_recognized",
@@ -427,8 +533,8 @@ class ShikumBrowserManager:
         steps.append("code_requested")
 
         waited = 0
-        while waited < 20_000:
-            if await self._first_visible(page, sel.login_otp_input) is not None:
+        while waited < 45_000:
+            if await self._otp_entry_visible(page):
                 self._otp_pending = True
                 return {
                     "authenticated": False,
@@ -526,7 +632,16 @@ class ShikumBrowserManager:
             self._otp_pending = False
             return {"authenticated": True, "status": "logged_in", "url": page.url, "disclaimer": DISCLAIMER_HE}
 
-        if not await self._fill_login_input(page, self.selectors.login_otp_input, clean):
+        filled = await self._fill_otp(page, clean)
+        if filled.startswith("length_mismatch"):
+            return {
+                "authenticated": False,
+                "status": "otp_length_mismatch",
+                "message": f"העמוד מצפה לקוד בן {filled.split(':')[1]} ספרות.",
+                "url": page.url,
+                "disclaimer": DISCLAIMER_HE,
+            }
+        if filled not in {"boxes", "single"}:
             return {
                 "authenticated": False,
                 "status": "otp_field_not_found",
@@ -534,22 +649,18 @@ class ShikumBrowserManager:
                 "url": page.url,
                 "disclaimer": DISCLAIMER_HE,
             }
-        await self._click_login_control(page, self.selectors.login_verify_button)
 
-        # After verification B2C enables #continue[form='attributeVerification'].
-        continue_clicked = False
+        # '#continue-valid-button' ("המשך") becomes enabled once all digits are in; older
+        # B2C pages need verify and then #continue[form='attributeVerification'].
+        clicked: set[str] = set()
         waited = 0
         while waited < 30_000:
-            if not continue_clicked and await self._on_login_host(page):
-                btn = await self._first_visible(page, self.selectors.login_final_continue_button)
-                if btn is not None:
-                    try:
-                        enabled = await btn.is_enabled() if hasattr(btn, "is_enabled") else True
-                    except Exception:
-                        enabled = False
-                    if enabled:
-                        await btn.click()
-                        continue_clicked = True
+            if await self._on_login_host(page):
+                for group in (self.selectors.login_verify_button, self.selectors.login_final_continue_button):
+                    remaining = tuple(sel for sel in group if sel not in clicked)
+                    hit = await self._click_login_control(page, remaining, require_enabled=True)
+                    if hit:
+                        clicked.add(hit)
             if await self._is_logged_in(page):
                 self._otp_pending = False
                 return {
@@ -671,6 +782,12 @@ class ShikumBrowserManager:
     ) -> DraftResult:
         """Either stop at a draft, or click the final send button and confirm."""
         if not submit:
+            previous = self._load_ledger().get(ledger_key) if ledger_key else None
+            if previous:
+                draft_result.warnings.append(
+                    "שים לב: קבלה זהה כבר נשלחה בעבר "
+                    f"({previous.get('submitted_at', '')}, מספר בקשה {previous.get('request_number') or 'לא ידוע'})."
+                )
             return draft_result
         if not auto_submit_enabled():
             draft_result.warnings.append("השליחה האוטומטית כבויה (SHIKUM_AUTO_SUBMIT=0) — נשמרה טיוטה בלבד.")
@@ -1502,32 +1619,68 @@ class ShikumBrowserManager:
 
     @staticmethod
     def _parse_applies_row_text(raw_text: str) -> dict[str, str] | None:
-        """Parse a single inquiry-tracker row from /applies and redact any accidental PII."""
+        """Parse one /applies row and redact any accidental PII.
+
+        Live rows are label/value pairs: source, topic, subtopic, 'מספר פנייה' <number or
+        'ייקבע בהמשך'>, 'תאריך עדכון' <D.M.YYYY>, 'מצב טיפול' <status>.
+        """
         safe = redact_text(raw_text).redacted_text
         lines = [ln.strip() for ln in safe.splitlines() if ln.strip()]
         if not lines:
             return None
         joined = " | ".join(lines)
 
-        req_match = _REQUEST_NUMBER_RE.search(joined) or re.search(
-            r"(?:מספר\s*פנייה\s*[:\-]?\s*|#)?(\d{5,12})", joined
-        )
-        date_match = re.search(r"\b(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\b", joined)
-        status = next((st for st in _KNOWN_APPLIES_STATUSES if st in joined), "")
+        labels = {"מספר פנייה": "", "תאריך עדכון": "", "מצב טיפול": ""}
+        label_idx: list[int] = []
+        for i, ln in enumerate(lines):
+            for label in labels:
+                if ln.startswith(label):
+                    label_idx.append(i)
+                    rest = ln[len(label):].strip(" :-")
+                    if rest:
+                        labels[label] = rest
+                    elif i + 1 < len(lines):
+                        labels[label] = lines[i + 1]
 
-        req_no = req_match.group(1) if req_match else ""
+        req_no = labels["מספר פנייה"]
+        if req_no and not re.search(r"\d", req_no):
+            req_no = ""  # 'ייקבע בהמשך' (number not assigned yet)
+        if not req_no:
+            m = _REQUEST_NUMBER_RE.search(joined) or re.search(
+                r"(?:מספר\s*פנייה\s*[:\-]?\s*|#)?(\d{5,12})", joined
+            )
+            req_no = m.group(1) if m else ""
+        else:
+            m = _REQUEST_NUMBER_RE.search(req_no) or re.search(r"\d{5,12}", req_no)
+            req_no = m.group(1) if (m and m.groups()) else (m.group(0) if m else req_no)
+
+        date = labels["תאריך עדכון"]
+        dm = re.search(r"\b(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\b", date or joined)
+        date = dm.group(1) if dm else ""
+
+        status = labels["מצב טיפול"] or next((st for st in _KNOWN_APPLIES_STATUSES if st in joined), "")
+
         if not req_no and not status:
             return None
 
-        title = lines[0][:120]
-        subcategory = lines[1][:120] if len(lines) > 1 and lines[1] != status else ""
-        return {
+        first_label = min(label_idx) if label_idx else len(lines)
+        head = [ln for ln in lines[:first_label] if ln != status]
+        sources = {"פנייה באתר", "פנייה טלפונית", "פנייה יזומה מהאגף"}
+        source = head[0] if head and head[0] in sources else ""
+        if source:
+            head = head[1:]
+        title = (head[0] if head else lines[0])[:120]
+        subcategory = head[1][:120] if len(head) > 1 else ""
+        out = {
             "request_number": req_no,
             "title": title,
             "subcategory": subcategory,
-            "last_update": date_match.group(1) if date_match else "",
+            "last_update": date,
             "status": status or "לא זוהה סטטוס",
         }
+        if source:
+            out["source"] = source
+        return out
 
     async def check_inquiry_updates(self) -> dict[str, Any]:
         """Read-only poll of https://myshikum.mod.gov.il/applies with local status diffing.
@@ -1547,22 +1700,33 @@ class ShikumBrowserManager:
                 "disclaimer": DISCLAIMER_HE,
             }
 
+        # The list renders after the page loads: wait for rows or an explicit empty marker.
         raw_rows: list[str] = []
-        for sel in self.selectors.applies_rows:
-            loc = page.locator(sel)
-            try:
-                cnt = int(await loc.count())
-            except Exception:
-                cnt = 0
-            if cnt > 0:
-                if hasattr(loc, "all_inner_texts"):
-                    raw_rows = list(await loc.all_inner_texts())
-                else:
-                    info = await self._inspect_element(loc.first)
-                    if info.get("text"):
-                        raw_rows = [info["text"]]
-                if raw_rows:
-                    break
+        list_state = "not_detected"
+        waited = 0
+        while waited <= 20_000:
+            for sel in self.selectors.applies_rows:
+                loc = page.locator(sel)
+                try:
+                    cnt = int(await loc.count())
+                except Exception:
+                    cnt = 0
+                if cnt > 0:
+                    if hasattr(loc, "all_inner_texts"):
+                        raw_rows = [t for t in await loc.all_inner_texts() if t.strip()]
+                    else:
+                        info = await self._inspect_element(loc.first)
+                        raw_rows = [info["text"]] if info.get("text") else []
+                    if raw_rows:
+                        list_state = "rows"
+                        break
+            if raw_rows:
+                break
+            if await self._first_visible(page, self.selectors.applies_empty_indicators) is not None:
+                list_state = "empty"
+                break
+            await page.wait_for_timeout(1000)
+            waited += 1000
 
         inquiries: list[dict[str, str]] = []
         seen_keys: set[str] = set()
@@ -1577,8 +1741,9 @@ class ShikumBrowserManager:
             inquiries.append(parsed)
 
         snap_file = self._snapshot_path()
+        had_snapshot = snap_file.exists()
         previous: dict[str, str] = {}
-        if snap_file.exists():
+        if had_snapshot:
             try:
                 previous = json.loads(snap_file.read_text(encoding="utf-8"))
             except Exception:
@@ -1601,6 +1766,31 @@ class ShikumBrowserManager:
                     }
                 )
 
+        warnings: list[str] = []
+        if list_state == "not_detected" or (list_state == "rows" and not inquiries):
+            # Never overwrite a good snapshot with an empty read: the next run would then
+            # report every request as new.
+            warnings.append(
+                "רשימת הפניות לא זוהתה בעמוד (ייתכן שלא נטענה או שהמבנה השתנה). "
+                "הסטטוסים השמורים לא עודכנו. הרץ check_portal_selectors על /applies."
+            )
+            screenshot = await self._save_screenshot(page, "applies_not_detected")
+            return {
+                "read_only": True,
+                "submitted": False,
+                "authenticated": True,
+                "page_url": page.url,
+                "list_state": list_state,
+                "total_inquiries": None,
+                "new_inquiries": [],
+                "status_changes": [],
+                "all_inquiries": [],
+                "first_run": not had_snapshot,
+                "warnings": warnings,
+                "screenshot_path": screenshot,
+                "disclaimer": DISCLAIMER_HE,
+            }
+
         snap_file.write_text(
             json.dumps(current_map, ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -1615,7 +1805,8 @@ class ShikumBrowserManager:
             "new_inquiries": new_inquiries,
             "status_changes": status_changes,
             "all_inquiries": inquiries,
-            "first_run": len(previous) == 0,
+            "list_state": list_state,
+            "first_run": not had_snapshot,
             "disclaimer": DISCLAIMER_HE,
         }
 
