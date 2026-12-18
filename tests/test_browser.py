@@ -381,7 +381,7 @@ def test_prepare_inquiry_draft_fills_attaches_screenshots_and_never_submits(tmp_
 
 
 def test_fill_field_refuses_to_click_submit_button_even_if_matched(tmp_path: Path):
-    receipt = tmp_path / "r.txt"
+    receipt = tmp_path / "r.pdf"
     receipt.write_text("ok", encoding="utf-8")
 
     bad_selectors = PortalSelectors(reimbursement_category=("button[aria-label='שליחת הבקשה']",))
@@ -519,8 +519,12 @@ def test_quick_medical_equipment_refund_uploads_invoice_and_stops(tmp_path: Path
     # Rejects unsupported extensions
     bad = tmp_path / "script.exe"
     bad.write_bytes(b"MZ")
-    with pytest.raises(ValueError, match="Unsupported file extension"):
-        asyncio.run(mgr.prepare_quick_medical_equipment_refund(str(bad)))
+    rejected = asyncio.run(mgr.prepare_quick_medical_equipment_refund(str(bad)))
+    assert rejected.status == "attachment_rejected" and rejected.submitted is False
+    # plain text can be parsed locally but is never uploaded
+    txt = tmp_path / "notes.txt"
+    txt.write_text("x")
+    assert asyncio.run(mgr.prepare_quick_medical_equipment_refund(str(txt))).status == "attachment_rejected"
 
 
 def test_prepare_add_child_draft_leaves_id_number_empty_and_never_submits(tmp_path: Path):
@@ -672,6 +676,10 @@ def test_ensure_context_visible_by_default_and_headless_opt_in(tmp_path: Path, m
     class _FakeContext:
         def __init__(self) -> None:
             self.pages = [FakePage({})]
+            self.routes: list[str] = []
+
+        async def route(self, pattern: str, handler: Any) -> None:
+            self.routes.append(pattern)
 
         async def close(self) -> None:
             return None

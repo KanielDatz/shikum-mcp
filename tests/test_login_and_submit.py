@@ -60,6 +60,7 @@ def test_credentials_from_env_are_masked(monkeypatch: pytest.MonkeyPatch):
 def test_credentials_from_file_with_email(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     f = tmp_path / "creds.json"
     f.write_text(json.dumps({"id_number": VALID_ID, "email": "me@example.com"}), encoding="utf-8")
+    f.chmod(0o600)
     monkeypatch.setenv("SHIKUM_CREDENTIALS_FILE", str(f))
     creds = load_login_credentials()
     assert creds is not None and creds.method == "email"

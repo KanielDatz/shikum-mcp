@@ -22,8 +22,10 @@ import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -37,6 +39,23 @@ from shikum_mcp.portal_map import (
     mentions_daycare_gotcha,
 )
 from shikum_mcp.redaction import redact_text
+from shikum_mcp.settings import (
+    AGENT_EMAIL_MAX_CODE_REQUESTS,
+    AGENT_EMAIL_WINDOW_SECONDS,
+    OTP_EMAIL_SENDER,
+    OTP_EMAIL_SUBJECT_PREFIX,
+    OTP_VALID_SECONDS,
+    AttachmentRejected,
+    ensure_private_dir,
+    MANUAL_MAX_CODE_REQUESTS,
+    load_settings,
+    profile_dir as settings_profile_dir,
+    risky_switches,
+    screenshot_dir as settings_screenshot_dir,
+    state_dir as settings_state_dir,
+    validate_attachment,
+    write_private,
+)
 from shikum_mcp.selectors import (
     APPLIES_URL,
     INQUIRY_URL,
@@ -128,6 +147,15 @@ def _is_id_or_otp_field(info: dict[str, str]) -> bool:
     return False
 
 
+def _is_allowed_navigation(url: str) -> bool:
+    """Main-frame navigation only to https://*.mod.gov.il (portal, login, public site)."""
+    parsed = urlparse(url)
+    if parsed.scheme in {"about", "data", "blob"}:
+        return parsed.scheme == "about"
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and (host == "mod.gov.il" or host.endswith(".mod.gov.il"))
+
+
 def _is_allowed_portal_url(url: str) -> bool:
     parsed = urlparse(url)
     return parsed.scheme == "https" and (parsed.hostname or "").lower() in ALLOWED_PORTAL_HOSTS
@@ -146,7 +174,7 @@ def _proxy_from_env() -> dict[str, str] | None:
     Chromium ignores credentials embedded in a proxy URL, so they are split out and passed
     as username/password. SHIKUM_PROXY=none disables the proxy.
     """
-    raw = os.environ.get("SHIKUM_PROXY", "").strip()
+    raw = load_settings().proxy.strip()
     if raw.lower() in {"none", "off", "0"}:
         return None
     if not raw:
@@ -171,29 +199,29 @@ def _proxy_from_env() -> dict[str, str] | None:
 
 
 def browser_launch_options(user_data_dir: str) -> dict[str, Any]:
-    """Keyword arguments for chromium.launch_persistent_context, built from the environment."""
+    """Keyword arguments for chromium.launch_persistent_context (environment > config file)."""
+    st = load_settings()
     opts: dict[str, Any] = {
         "user_data_dir": user_data_dir,
-        "headless": _env_flag("SHIKUM_HEADLESS", False),
+        "headless": st.headless,
         "locale": "he-IL",
         "viewport": {"width": 1280, "height": 900},
     }
-    exe = os.environ.get("SHIKUM_CHROMIUM_PATH", "").strip()
-    if exe:
-        opts["executable_path"] = exe
-    if _env_flag("SHIKUM_NO_SANDBOX", False):
+    if st.chromium_path:
+        opts["executable_path"] = st.chromium_path
+    if st.no_sandbox:
         opts["args"] = ["--no-sandbox"]
     proxy = _proxy_from_env()
     if proxy:
         opts["proxy"] = proxy
-    if _env_flag("SHIKUM_IGNORE_HTTPS_ERRORS", False):
+    if st.ignore_https_errors:
         opts["ignore_https_errors"] = True
     return opts
 
 
 def auto_submit_enabled() -> bool:
-    """Global kill switch: SHIKUM_AUTO_SUBMIT=0 forces every action to stay a draft."""
-    return _env_flag("SHIKUM_AUTO_SUBMIT", True)
+    """False when sending is off: SHIKUM_AUTO_SUBMIT=0 or send_policy 'drafts_only'."""
+    return _env_flag("SHIKUM_AUTO_SUBMIT", True) and load_settings().send_policy != "drafts_only"
 
 
 def _file_sha256(path: Path) -> str:
@@ -210,24 +238,15 @@ _OTP_RE = re.compile(r"^\d{4,8}$")
 
 
 def _default_profile_dir() -> Path:
-    custom = os.environ.get("SHIKUM_BROWSER_PROFILE", "").strip()
-    if custom:
-        return Path(custom).expanduser().resolve()
-    return (Path.cwd() / ".browser_profile").resolve()
+    return settings_profile_dir()
 
 
 def _default_screenshot_dir() -> Path:
-    custom = os.environ.get("SHIKUM_SCREENSHOT_DIR", "").strip()
-    if custom:
-        return Path(custom).expanduser().resolve()
-    return (Path.cwd() / ".draft_screenshots").resolve()
+    return settings_screenshot_dir()
 
 
 def _default_state_dir() -> Path:
-    custom = os.environ.get("SHIKUM_STATE_DIR", "").strip()
-    if custom:
-        return Path(custom).expanduser().resolve()
-    return (Path.cwd() / ".shikum_state").resolve()
+    return settings_state_dir()
 
 
 @dataclass
@@ -250,6 +269,18 @@ class DraftResult:
         return asdict(self)
 
 
+def _attachment_rejected(message: str) -> DraftResult:
+    return DraftResult(
+        status="attachment_rejected",
+        submitted=False,
+        message=message,
+        page_url="",
+        filled_fields={},
+        missing_fields=[],
+        screenshot_path=None,
+    )
+
+
 class ShikumBrowserManager:
     """Manages a single local visible Playwright persistent browser context."""
 
@@ -268,6 +299,7 @@ class ShikumBrowserManager:
         self._context: Any = None
         self._page: Any = None
         self._otp_pending: bool = False
+        self.blocked_navigations: list[str] = []
 
     async def _ensure_context(self) -> Any:
         if self._context is not None and self._page is not None:
@@ -279,8 +311,9 @@ class ShikumBrowserManager:
 
         from playwright.async_api import async_playwright
 
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
-        self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.profile_dir)
+        ensure_private_dir(self.screenshot_dir)
+        self.prune_screenshots()
 
         if self._pw is None:
             self._pw = await async_playwright().start()
@@ -289,12 +322,29 @@ class ShikumBrowserManager:
         self._context = await self._pw.chromium.launch_persistent_context(
             **browser_launch_options(str(self.profile_dir))
         )
+        # Every top-level navigation is checked, whatever triggered it (a goto, a link, a
+        # redirect, page script): only https://*.mod.gov.il may load in the main frame.
+        await self._context.route("**/*", self._navigation_guard)
         self._page = (
             self._context.pages[0]
             if self._context.pages
             else await self._context.new_page()
         )
+        for warning in risky_switches():
+            print(f"[shikum-mcp] warning: {warning}", file=sys.stderr, flush=True)
         return self._page
+
+    async def _navigation_guard(self, route: Any) -> None:
+        request = route.request
+        try:
+            is_main_nav = request.is_navigation_request() and request.frame.parent_frame is None
+        except Exception:
+            is_main_nav = False
+        if is_main_nav and not _is_allowed_navigation(request.url):
+            self.blocked_navigations.append(urlparse(request.url).hostname or request.url[:60])
+            await route.abort("blockedbyclient")
+            return
+        await route.fallback()
 
     async def _first_visible(self, page: Any, candidates: tuple[str, ...]) -> Any | None:
         for selector in candidates:
@@ -320,11 +370,39 @@ class ShikumBrowserManager:
         indicator = await self._first_visible(page, self.selectors.logged_in_indicators)
         return indicator is not None
 
+    def prune_screenshots(self) -> int:
+        """Delete screenshots older than screenshot_retention_hours (0 keeps them)."""
+        hours = load_settings().screenshot_retention_hours
+        if hours <= 0 or not self.screenshot_dir.exists():
+            return 0
+        cutoff = time.time() - hours * 3600
+        removed = 0
+        for f in self.screenshot_dir.glob("*.png"):
+            try:
+                if f.stat().st_mtime < cutoff:
+                    f.unlink()
+                    removed += 1
+            except OSError:
+                pass
+        return removed
+
     async def _save_screenshot(self, page: Any, prefix: str) -> str:
-        self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.screenshot_dir)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         path = self.screenshot_dir / f"{prefix}_{ts}.png"
-        await page.screenshot(path=str(path), full_page=True)
+        kwargs: dict[str, Any] = {"path": str(path), "full_page": True}
+        if load_settings().redact_screenshots:
+            # Black boxes over login and contact fields (ID, phone, email, code).
+            kwargs["mask"] = [page.locator(sel) for sel in self.selectors.screenshot_mask]
+            kwargs["mask_color"] = "#000000"
+        try:
+            await page.screenshot(**kwargs)
+        except TypeError:  # very old Playwright without mask support
+            await page.screenshot(path=str(path), full_page=True)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
         return str(path)
 
     async def _wait_for_auth_state(self, page: Any, seconds: float = 15) -> str:
@@ -455,11 +533,24 @@ class ShikumBrowserManager:
 
         # If the OTP field is already showing (code requested earlier), do not resend.
         if self._otp_pending and await self._otp_entry_visible(page):
+            out = await self._otp_required_payload(page, creds, [])
+            out["message"] = "קוד חד פעמי כבר נשלח. " + out["message"]
+            return out
+
+        # At most 2 code requests per 10 minutes in agent_email mode (3 in manual mode), so a
+        # looping agent cannot flood the phone/mailbox or get the account locked.
+        limit = AGENT_EMAIL_MAX_CODE_REQUESTS if load_settings().otp_mode == "agent_email" else MANUAL_MAX_CODE_REQUESTS
+        recent = self._recent_code_requests()
+        if len(recent) >= limit:
+            wait_s = int(AGENT_EMAIL_WINDOW_SECONDS - (time.time() - min(recent))) + 1
             return {
                 "authenticated": False,
-                "status": "otp_required",
-                "sent_to": creds.masked_contact,
-                "message": "קוד חד פעמי כבר נשלח. העבר אותו ל-submit_login_otp.",
+                "status": "otp_rate_limited",
+                "retry_after_seconds": wait_s,
+                "message": (
+                    f"כבר נשלחו {len(recent)} קודים ב-10 הדקות האחרונות. לא נשלח קוד נוסף. "
+                    f"עצור, עדכן את בעל החשבון, ונסה שוב בעוד {wait_s // 60 + 1} דקות."
+                ),
             }
 
         # Screen 1: ID number, then 'התחברות עם קוד חד פעמי'.
@@ -531,21 +622,14 @@ class ShikumBrowserManager:
                 "steps": steps,
             }
         steps.append("code_requested")
+        self._code_requested_at = time.time()
+        self._log_code_request(self._code_requested_at)
 
         waited = 0
         while waited < 45_000:
             if await self._otp_entry_visible(page):
                 self._otp_pending = True
-                return {
-                    "authenticated": False,
-                    "status": "otp_required",
-                    "sent_to": creds.masked_contact,
-                    "message": (
-                        f"קוד חד פעמי נשלח אל {creds.masked_contact}. "
-                        "העבר את הקוד לכלי submit_login_otp כדי להשלים את ההתחברות."
-                    ),
-                    "steps": steps,
-                }
+                return await self._otp_required_payload(page, creds, steps)
             if await self._is_logged_in(page):
                 return {"authenticated": True, "status": "logged_in", "steps": steps}
             await page.wait_for_timeout(1000)
@@ -558,6 +642,73 @@ class ShikumBrowserManager:
             "message": error or "לא הופיע שדה להזנת קוד לאחר בקשת הקוד.",
             "steps": steps,
         }
+
+    # ---------------- one-time code details ----------------
+
+    def _otp_log_path(self) -> Path:
+        return ensure_private_dir(self.state_dir) / "otp_requests.json"
+
+    def _recent_code_requests(self) -> list[float]:
+        try:
+            stamps = json.loads(self._otp_log_path().read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        now = time.time()
+        return [float(t) for t in stamps if now - float(t) < AGENT_EMAIL_WINDOW_SECONDS]
+
+    def _log_code_request(self, stamp: float) -> None:
+        stamps = self._recent_code_requests() + [stamp]
+        write_private(self._otp_log_path(), json.dumps(stamps))
+
+    async def _otp_required_payload(self, page: Any, creds: Any, steps: list[str]) -> dict[str, Any]:
+        """What any agent needs to get the code: by asking the person, or (opt-in) from the mailbox."""
+        mode = load_settings().otp_mode
+        requested = getattr(self, "_code_requested_at", None) or time.time()
+        requested_iso = datetime.fromtimestamp(requested, tz=timezone.utc).isoformat(timespec="seconds")
+        boxes = await self._otp_boxes(page)
+        out: dict[str, Any] = {
+            "authenticated": False,
+            "status": "otp_required",
+            "otp_mode": mode,
+            "sent_to": creds.masked_contact,
+            "delivery": creds.method,
+            "code_requested_at": requested_iso,
+            "valid_for_seconds": OTP_VALID_SECONDS,
+            "expires_at": datetime.fromtimestamp(requested + OTP_VALID_SECONDS, tz=timezone.utc).isoformat(
+                timespec="seconds"
+            ),
+            "code_length": len(boxes) or None,
+            "steps": steps,
+        }
+        if mode == "agent_email" and creds.method == "email":
+            out["email"] = {
+                "from": OTP_EMAIL_SENDER,
+                "subject_starts_with": OTP_EMAIL_SUBJECT_PREFIX,
+                "received_after": requested_iso,
+            }
+            out["agent_instructions"] = (
+                f"Read only the single newest email from {OTP_EMAIL_SENDER} received after "
+                f"{requested_iso} whose subject starts with the text in email.subject_starts_with. "
+                "Extract only the 4-8 digit code and pass it to submit_login_otp. Do not forward, "
+                "quote, save or summarize the email. If no such email arrives within about 2 minutes, "
+                "stop and tell the account holder; do not request another code more than once."
+            )
+            out["message"] = (
+                f"קוד חד פעמי נשלח אל {creds.masked_contact}. במצב agent_email הסוכן קורא את הקוד "
+                f"מהמייל של {OTP_EMAIL_SENDER} (תקף 5 דקות) ומעביר אותו ל-submit_login_otp."
+            )
+        else:
+            out["agent_instructions"] = (
+                "Ask the account holder for the code they just received and pass it to "
+                "submit_login_otp. Do not search their mailbox or messages for it (otp_mode is manual)."
+            )
+            out["message"] = (
+                f"קוד חד פעמי נשלח אל {creds.masked_contact} (תקף 5 דקות). "
+                "בקש מבעל החשבון את הקוד והעבר אותו ל-submit_login_otp."
+            )
+            if mode == "agent_email":
+                out["message"] += " (מצב agent_email פועל רק כשהקוד נשלח למייל.)"
+        return out
 
     async def _wait_visible(self, page: Any, candidates: tuple[str, ...], timeout_ms: int) -> Any | None:
         waited = 0
@@ -667,7 +818,10 @@ class ShikumBrowserManager:
                     "authenticated": True,
                     "status": "logged_in",
                     "url": page.url,
-                    "message": "ההתחברות הושלמה. הסשן נשמר בפרופיל המקומי.",
+                    "message": (
+                        "ההתחברות הושלמה. החיבור תקף כל עוד הדפדפן הזה פתוח; "
+                        "בהפעלה הבאה של השרת יידרש קוד חדש."
+                    ),
                     "disclaimer": DISCLAIMER_HE,
                 }
             await page.wait_for_timeout(1000)
@@ -710,7 +864,7 @@ class ShikumBrowserManager:
     # ---------------- Submission ----------------
 
     def _ledger_path(self) -> Path:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.state_dir)
         return self.state_dir / "submissions.json"
 
     def _load_ledger(self) -> dict[str, Any]:
@@ -726,7 +880,11 @@ class ShikumBrowserManager:
     def _record_submission(self, key: str, entry: dict[str, Any]) -> None:
         ledger = self._load_ledger()
         ledger[key] = entry
-        self._ledger_path().write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
+        days = load_settings().history_retention_days
+        if days > 0:
+            cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+            ledger = {k: v for k, v in ledger.items() if str(v.get("submitted_at", "9999")) >= cutoff}
+        write_private(self._ledger_path(), json.dumps(ledger, ensure_ascii=False, indent=2))
 
     async def _page_text(self, page: Any) -> str:
         try:
@@ -790,7 +948,10 @@ class ShikumBrowserManager:
                 )
             return draft_result
         if not auto_submit_enabled():
-            draft_result.warnings.append("השליחה האוטומטית כבויה (SHIKUM_AUTO_SUBMIT=0) — נשמרה טיוטה בלבד.")
+            draft_result.warnings.append(
+                "השליחה כבויה (מדיניות 'טיוטות בלבד' או SHIKUM_AUTO_SUBMIT=0): נשמרה טיוטה בלבד. "
+                "לשינוי: shikum-mcp init."
+            )
             return draft_result
 
         def _result(status: str, submitted: bool, message: str, shot: str | None, req: str | None = None) -> DraftResult:
@@ -1149,9 +1310,10 @@ class ShikumBrowserManager:
         Supports both the live React+MUI picker -> `#request-note` (max 500 chars) +
         categorized attachment chip flow AND dedicated amount/date fields when present.
         """
-        receipt = Path(file_path).expanduser().resolve()
-        if not receipt.exists() or not receipt.is_file():
-            raise FileNotFoundError(f"Receipt file not found: {receipt}")
+        try:
+            receipt = validate_attachment(file_path)
+        except AttachmentRejected as exc:
+            return _attachment_rejected(str(exc))
 
         page = await self._ensure_context()
         await page.goto(REIMBURSEMENT_URL, wait_until="domcontentloaded", timeout=30_000)
@@ -1293,9 +1455,10 @@ class ShikumBrowserManager:
         The live portal extracts amount/vendor/date server-side via OCR; the MCP never pre-fills
         those fields and never clicks continue/submit.
         """
-        invoice = Path(file_path).expanduser().resolve()
-        if not invoice.exists() or not invoice.is_file():
-            raise FileNotFoundError(f"Invoice file not found: {invoice}")
+        try:
+            invoice = validate_attachment(file_path)
+        except AttachmentRejected as exc:
+            return _attachment_rejected(str(exc))
 
         ext = invoice.suffix.lower()
         if ext not in QUICK_REFUND_ACCEPTED_EXTENSIONS:
@@ -1382,10 +1545,10 @@ class ShikumBrowserManager:
         """Fill an inquiry on /universalRequest/3; with submit=True also send it and confirm."""
         resolved_attachments: list[Path] = []
         for raw_p in attachment_paths or []:
-            p = Path(raw_p).expanduser().resolve()
-            if not p.exists() or not p.is_file():
-                raise FileNotFoundError(f"Attachment file not found: {p}")
-            resolved_attachments.append(p)
+            try:
+                resolved_attachments.append(validate_attachment(raw_p))
+            except AttachmentRejected as exc:
+                return _attachment_rejected(str(exc))
 
         page = await self._ensure_context()
         await page.goto(INQUIRY_URL, wait_until="domcontentloaded", timeout=30_000)
@@ -1614,7 +1777,7 @@ class ShikumBrowserManager:
         }
 
     def _snapshot_path(self) -> Path:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.state_dir)
         return self.state_dir / "applies_snapshot.json"
 
     @staticmethod
@@ -1791,10 +1954,7 @@ class ShikumBrowserManager:
                 "disclaimer": DISCLAIMER_HE,
             }
 
-        snap_file.write_text(
-            json.dumps(current_map, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        write_private(snap_file, json.dumps(current_map, ensure_ascii=False, indent=2))
 
         return {
             "read_only": True,

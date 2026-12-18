@@ -114,6 +114,20 @@ class PortalSelectors:
         "#continue-button",
         "button.blue.button",
     )
+    # Masked (black boxes) in every screenshot when redact_screenshots is on.
+    screenshot_mask: tuple[str, ...] = (
+        "input[placeholder*='תעודת זהות']",
+        "input[type='tel']",
+        "input[type='email']",
+        "input[autocomplete='tel']",
+        "input[autocomplete='username']",
+        "#phone-number",
+        "#email",
+        "#verificationCode",
+        "input[id^='otp']:not([type='radio'])",
+        "input[name*='idNumber' i]",
+        "input[id*='idNumber' i]",
+    )
     # Email flow shows four visible boxes #otp1..#otp4 (RTL: #otp1 is rightmost) and keeps
     # #verificationCode hidden; the boxes are filled digit by digit (see browser._otp_boxes).
     login_otp_input: tuple[str, ...] = (

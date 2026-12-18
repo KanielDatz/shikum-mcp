@@ -24,6 +24,9 @@ ocr = [
     "pillow>=10.0.0",
     "pdf2image>=1.17.0",
 ]
+keyring = [
+    "keyring>=24",
+]
 rag = [
     "fastembed>=0.4",
     "numpy>=1.24",

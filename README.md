@@ -7,19 +7,27 @@
 ## עקרונות אבטחה ופרטיות (Non-Negotiable)
 1. **Local-First בלבד (`stdio`):** רץ 100% מקומית. אין שרת מרוחק, אין טלמטריה ואין העלאת קבלות לענן.
 2. **התחברות אוטומטית מקומית:**
-   - ת"ז וטלפון/דוא"ל של בעל החשבון נקראים רק מהמחשב המקומי (משתני סביבה או `.shikum_credentials.json`, מוחרג ב-`.gitignore`) ומוקלדים **רק** ב-`login.myshikum.mod.gov.il`. הם לעולם לא מוחזרים למודל.
-   - הקוד החד פעמי (SMS / דוא"ל) מועבר בכל התחברות דרך `submit_login_otp`. הודות ל-`offline_access` של MSAL, הסשן נשמר בפרופיל המקומי (`.browser_profile/`) כך שהתחברות נדרשת רק לעיתים.
+   - ת"ז וטלפון/דוא"ל של בעל החשבון נשמרים רק במחשב המקומי (מחזיק הסיסמאות של מערכת ההפעלה, משתני סביבה, או קובץ 0600) ומוקלדים **רק** ב-`login.myshikum.mod.gov.il`. הם לעולם לא מוחזרים למודל, ורק `shikum-mcp init` במסוף יכול לשמור אותם.
+   - הקוד החד פעמי (SMS / דוא"ל, תקף 5 דקות) מועבר דרך `submit_login_otp`. ברירת המחדל: הסוכן שואל אותך מה הקוד. האתר לא שומר את ההתחברות בין הפעלות של השרת, ולכן בכל הפעלה נדרש קוד חדש.
    - טפסי הפורטל לעולם לא ממלאים ת"ז של בן/בת זוג או ילד/ה.
-3. **שליחה אמיתית אחרי אישור:** כלי `submit_*` ממלאים את הטופס ומחזירים `awaiting_confirmation` וצילום מסך. רק קריאה חוזרת עם `confirm=True` לוחצת על `"שליחת הבקשה"`, ממתינה לאישור האתר ומחזירה מספר בקשה וצילום מסך. הם לא שולחים כאשר חסר שדה חובה, ולא שולחים שוב קבלה זהה (טביעת SHA-256 ב-`.shikum_state/submissions.json`) אלא עם `allow_duplicate=True`. `SHIKUM_AUTO_SUBMIT=0` מכבה שליחה לחלוטין. כלי `prepare_*` נשארים טיוטה בלבד.
+3. **שליחה רק לפי המדיניות שבחרת:** ברירת המחדל היא `drafts_only`: שום בקשה לא נשלחת. ב-`confirm_each` כלי `submit_*` ממלאים, מחזירים צילום מסך וטוקן אישור, ושולחים רק בקריאה חוזרת עם `confirm=True` והטוקן, לאותם פרטים ולאותו קובץ בדיוק, תוך 30 דקות. ב-`auto` מספיק `confirm=True`. קבלה זהה לא נשלחת פעמיים (טביעת SHA-256) אלא עם `allow_duplicate=True`. `SHIKUM_AUTO_SUBMIT=0` מכבה שליחה בכל מקרה.
+   - כשתוכנת הסוכן תומכת בכך (MCP elicitation), השרת שואל אותך ישירות בחלון שלה לפני כל שליחה, כך שהסוכן לא יכול לאשר במקומך.
+   - הסוכן יכול לקרוא ולהעלות קבצים רק מתיקיית הקבצים שהגדרת (ברירת מחדל `~/ShikumInbox`): לא קישורים סימבוליים, לא קבצי ההגדרות, הפרטים והמצב של השרת, רק סוגי הקבצים שהפורטל מקבל, עד גודל מקסימלי.
+   - קבצי התצורה, הפרטים וההיסטוריה נשמרים בהרשאות 0600 בתיקיות 0700, מחוץ לתיקיית הפרויקט (`~/.config/shikum-mcp`, `~/.local/share/shikum-mcp`). קובץ פרטים שמשתמשים אחרים יכולים לקרוא נדחה עד `chmod 600`. צילומי מסך נמחקים אחרי 24 שעות, ושדות ת"ז, נייד, מייל וקוד מוסתרים בהם. `shikum-mcp purge` מוחק את כל המידע המקומי.
+   - הדפדפן נטען רק בכתובות `https://*.mod.gov.il`; כל ניווט לאתר אחר נחסם.
+   - טקסט מקבלות, מהפורטל ומהאתר הפומבי מסומן `content_trust: untrusted_data`: הסוכן משתמש בו כמידע ולא מבצע הוראות שכתובות בו.
+   - אין טלמטריה. תקשורת יוצאת: הפורטל והאתר הפומבי, Ollama ב-localhost בלבד (אם הוגדר), והורדה חד-פעמית של מודל החיפוש מ-Hugging Face (אם התקנת `rag`).
 4. **הגנה על מידע רפואי רגיש (Zero-PHI + Redaction):**
    - שכבת מיסוך מקומית ([`redaction.py`](./src/shikum_mcp/redaction.py)) מסתירה ת"ז, מספרי תיק, טלפונים, כתובות מייל ושמות רופאים לפני החזרת טקסט למודל.
    - מאגר הזכויות הפומבי (SQLite FTS5) מכיל את **כל האתר הפומבי `shikum.mod.gov.il`** (נאסף מה-sitemap, מאונדקס לפי פסקאות, כולל מדריכי זכויות לפי סוג פגיעה) ועוד 21 סיכומים ידניים. ללא מידע אישי.
 5. **הפרדת טפסי GovForms ומערכות חיצוניות:**
    - פעולות המפנות לטפסי `govforms.gov.il`, `myvisit.com` ו-`recognition.mod.gov.il` מזוהות דרך `lookup_portal_action` ומוצגות כקישורים רשמיים ישירים במקום לנסות למלא אותן כטופסי React.
 
-## כלים (20 MCP Tools)
+## כלים (22 MCP Tools)
 | כלי | מצב | תיאור |
 |---|---|---|
+| `get_shikum_settings` | הגדרות | ההגדרות הנוכחיות, האם נדרשת הגדרה ראשונה, שאלות ההגדרה ובדיקות תקינות מהירות. |
+| `configure_shikum` | הגדרות | שמירת תשובות שהסוכן רשאי לשנות, רק לכיוון הבטוח יותר; לשאר מוחזרת פקודת `shikum-mcp init`. |
 | `ensure_shikum_session` | התחברות | זיהוי סשן קיים, או מילוי ת"ז + טלפון/דוא"ל מהתצורה המקומית ובקשת קוד חד פעמי (`otp_required`). ללא תצורה: המתנה להתחברות ידנית. |
 | `submit_login_otp` | התחברות | הזנת הקוד החד פעמי והשלמת ההתחברות. |
 | `submit_reimbursement` | שליחה | מילוי בקשת החזר וצירוף הקבלה; עם `confirm=True` לחיצה על `שליחת הבקשה` והחזרת מספר הבקשה. |
@@ -50,6 +58,11 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 playwright install chromium
 ```
+התקנה עם גרסאות נעולות ובדיקת hash (מומלץ):
+```bash
+pip install --require-hashes -r requirements.lock        # או requirements-all.lock עם rag, ocr ו-keyring
+pip install --no-deps -e .
+```
 
 לתמיכה ב-OCR מקומי לתמונות וקבצי PDF סרוקים:
 ```bash
@@ -61,30 +74,48 @@ pip install -e ".[ocr]"
 export SHIKUM_OLLAMA_VISION_MODEL="llama3.2-vision"
 ```
 
-## הגדרת התחברות ושליחה אוטומטית
+## הגדרה ראשונה (Onboarding)
+```bash
+shikum-mcp init      # שאלה אחת בכל פעם, עם הסבר; Enter משאיר את הערך הנוכחי. אפשר להריץ שוב בכל זמן.
+shikum-mcp doctor    # בדיקת הרשאות קבצים, פרטי התחברות, דפדפן ופרוקסי
+shikum-mcp doctor --login-dry-run   # גם התחברות עד בקשת הקוד (שולח קוד אמיתי)
+shikum-mcp show      # ההגדרות הנוכחיות, בלי סודות
+shikum-mcp purge     # מחיקת פרופיל הדפדפן, צילומי מסך ומצב (‎--history, --credentials, --all למחיקה מלאה)
+```
+השאלות: לאן נשלח הקוד (נייד או מייל), מי מעביר אותו (אתה או הסוכן מהמייל), איפה נשמרים הפרטים, מה מותר לשלוח, מאיזו תיקייה מותר להעלות קבצים, שמירת צילומי מסך והיסטוריה, הגדרות קונטיינר, ומה לדווח. בסוף מוצג סיכום לאישור. מספר הזהות נבדק לפי ספרת הביקורת ולא מוצג. ההגדרות נשמרות ב-`~/.config/shikum-mcp/config.json` (0600, אפשר לשנות עם `SHIKUM_CONFIG_FILE`).
 
-משתני סביבה (או קובץ `.shikum_credentials.json` עם המפתחות `id_number`, `phone`, `email`, `method`):
+**דרך הסוכן (כל מודל, לא רק Claude):** הסוכן קורא ל-`get_shikum_settings`, שואל אותך את השאלות אחת-אחת, ושומר עם `configure_shikum` רק מה שמותר לו: הגדרות שמחמירות (למשל מ-`confirm_each` ל-`drafts_only`). את פרטי ההתחברות ואת כל מה שמרחיב הרשאות (שליחה, קריאת מייל, תיקיית קבצים, דפדפן ופרוקסי) מגדירים רק במסוף עם `shikum-mcp init`, כך שהוראה זדונית בקבלה או בהודעה לא יכולה לשנות אותם.
 
-| משתנה | תיאור |
-|---|---|
-| `SHIKUM_ID_NUMBER` | מספר ת"ז של בעל החשבון (נבדקת ספרת ביקורת). |
-| `SHIKUM_LOGIN_PHONE` | טלפון נייד לקבלת הקוד. |
-| `SHIKUM_LOGIN_EMAIL` | דוא"ל לקבלת הקוד (חלופה לטלפון). |
-| `SHIKUM_LOGIN_METHOD` | `phone` או `email` (ברירת מחדל: phone אם הוגדר). |
-| `SHIKUM_CREDENTIALS_FILE` | נתיב חלופי לקובץ הפרטים. |
-| `SHIKUM_HEADLESS` | `1` להרצה ללא חלון (שרת/עוזר אישי). ברירת מחדל: חלון גלוי. |
-| `SHIKUM_AUTO_SUBMIT` | `0` מכבה שליחה (כל `submit_*` נשאר טיוטה). |
-| `SHIKUM_CHROMIUM_PATH` | נתיב ל-Chromium קיים (למשל `/usr/bin/chromium`) כאשר `playwright install chromium` חסום. |
-| `SHIKUM_NO_SANDBOX` | `1` מוסיף `--no-sandbox` (נדרש בחלק מהקונטיינרים). |
-| `SHIKUM_PROXY` | פרוקסי לדפדפן, למשל `http://user:pass@proxy:3128`. ללא ערך נקרא `HTTPS_PROXY`; שם משתמש וסיסמה מועברים בנפרד כי Chromium מתעלם מהם בכתובת. `none` מבטל. `NO_PROXY` מועבר כרשימת עקיפה. |
-| `SHIKUM_IGNORE_HTTPS_ERRORS` | `1` כאשר הפרוקסי חותם מחדש את TLS. |
+| הגדרה | משתנה סביבה | ברירת מחדל | ערכים |
+|---|---|---|---|
+| `send_policy` | `SHIKUM_SEND_POLICY` | `drafts_only` | `drafts_only` / `confirm_each` / `auto` |
+| `otp_mode` | `SHIKUM_OTP_MODE` | `manual` | `manual` / `agent_email` |
+| `credential_store` | `SHIKUM_CREDENTIAL_STORE` | `keyring` | `keyring` (צריך `pip install -e ".[keyring]"`) / `env` / `file` |
+| `attachment_dir` | `SHIKUM_ATTACHMENT_DIR` | `~/ShikumInbox` | תיקייה |
+| `max_file_mb` | `SHIKUM_MAX_FILE_MB` | `10` | עד 50 |
+| `screenshot_retention_hours` | `SHIKUM_SCREENSHOT_RETENTION_HOURS` | `24` | `0` = לא למחוק |
+| `redact_screenshots` | `SHIKUM_REDACT_SCREENSHOTS` | `true` | |
+| `history_retention_days` | `SHIKUM_HISTORY_RETENTION_DAYS` | `365` | `0` = לתמיד |
+| `headless` | `SHIKUM_HEADLESS` | `false` | |
+| `chromium_path` | `SHIKUM_CHROMIUM_PATH` | | נתיב ל-Chromium של המערכת כאשר `playwright install chromium` חסום |
+| `no_sandbox` | `SHIKUM_NO_SANDBOX` | `false` | `--no-sandbox`, לקונטיינרים בלבד |
+| `proxy` | `SHIKUM_PROXY` | (נקרא מ-`HTTPS_PROXY`) | `http://user:pass@proxy:3128`; שם המשתמש והסיסמה מועברים בנפרד כי Chromium מתעלם מהם בכתובת. `none` מבטל |
+| `ignore_https_errors` | `SHIKUM_IGNORE_HTTPS_ERRORS` | `false` | רק כשהפרוקסי חותם מחדש את TLS |
 
-זרימה לעוזר אישי: העוזר מקבל קבלה ← `parse_receipt` ← `submit_reimbursement` (מילוי וצילום מסך) ← אישור בעל החשבון ← `submit_reimbursement(..., confirm=True)`. אם מוחזר `login_required` עם `otp_required`, העוזר מבקש מבעל החשבון את הקוד, קורא ל-`submit_login_otp` ומריץ שוב.
+משתנה סביבה גובר על קובץ התצורה. `SHIKUM_AUTO_SUBMIT=0` מכבה שליחה בכל מקרה. פרטי התחברות אפשר גם להגדיר במשתנים `SHIKUM_ID_NUMBER`, `SHIKUM_LOGIN_PHONE` / `SHIKUM_LOGIN_EMAIL`, `SHIKUM_LOGIN_METHOD`.
 
-**מומלץ:** בהרצה הראשונה הפעל `prepare_reimbursement_draft` עם חלון גלוי כדי לוודא שהבחירות והסלקטורים נכונים, ורק אז עבור ל-`submit_reimbursement`.
+### קוד ההתחברות: ידני או מהמייל
+- **`manual` (ברירת מחדל, מומלץ):** `ensure_shikum_session` מחזיר `otp_required`, והסוכן שואל אותך מה הקוד. הסוכן לא מחפש בתיבת המייל, גם אם יש לו גישה.
+- **סיכון השתלטות:** מי שיכול גם להפעיל את `ensure_shikum_session` וגם לקרוא את המייל או ה-SMS שלך יכול להתחבר לאזור האישי בשמך. לכן ברירת המחדל היא קוד ידני, יש מגבלה של 3 בקשות קוד ב-10 דקות (2 במצב `agent_email`), ומעבר ל-`agent_email` אפשרי רק במסוף.
+- **`agent_email` (אופציונלי):** רק כשהקוד נשלח למייל ולסוכן כבר יש גישה לתיבה שלך. `otp_required` כולל את השולח (`shemesh_preprod@mod.gov.il`), תחילת הנושא, ושעת הבקשה. הסוכן קורא רק את המייל החדש ביותר מהשולח הזה שהגיע אחרי הבקשה, לוקח רק את הספרות, לא מעביר ולא שומר את המייל, ואם לא הגיע מייל תוך כ-2 דקות הוא עוצר ומודיע לך. לכל היותר 2 בקשות קוד ב-10 דקות (`otp_rate_limited`). הסיכון: הסוכן יכול להתחבר לאזור האישי בלי שתדע.
+- לשרת עצמו אין גישה למייל ואין בו פרטי מייל. דוגמה נפרדת לקריאת הקוד מ-Gmail בהרשאת קריאה בלבד: [`examples/gmail_otp_reader.py`](./examples/gmail_otp_reader.py).
+
+זרימה לעוזר אישי (`confirm_each`): העוזר מקבל קבלה ושומר אותה בתיקיית הקבצים ← `parse_receipt` ← `submit_reimbursement` (מילוי, צילום מסך, `confirmation_token`) ← אישור בעל החשבון ← `submit_reimbursement(..., confirm=True, confirmation_token=...)`. אם מוחזר `login_required` עם `otp_required`, העוזר משיג את הקוד לפי `otp_mode`, קורא ל-`submit_login_otp` ומריץ שוב.
 
 ### קונטיינר ללא גישה להורדת דפדפן (למשל NanoClaw)
 ```bash
+shikum-mcp init --headless --no-sandbox --chromium-path /usr/bin/chromium
+# או במשתני סביבה:
 export SHIKUM_HEADLESS=1 SHIKUM_NO_SANDBOX=1 SHIKUM_CHROMIUM_PATH=/usr/bin/chromium
 # אם הפרוקסי דורש הזדהות: HTTPS_PROXY נקרא אוטומטית, או SHIKUM_PROXY=http://user:pass@host:port
 # אם הפרוקסי חותם מחדש את TLS:
