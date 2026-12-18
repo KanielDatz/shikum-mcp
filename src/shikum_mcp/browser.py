@@ -362,10 +362,7 @@ class ShikumBrowserManager:
                 "message": "קוד חד פעמי כבר נשלח. העבר אותו ל-submit_login_otp.",
             }
 
-        if await self._click_login_control(page, sel.login_otp_method_button):
-            steps.append("otp_method_selected")
-            await page.wait_for_timeout(800)
-
+        # Screen 1: ID number, then 'התחברות עם קוד חד פעמי'
         if not await self._fill_login_input(page, sel.login_id_input, creds.id_number):
             return {
                 "authenticated": False,
@@ -375,10 +372,34 @@ class ShikumBrowserManager:
             }
         steps.append("id_filled")
 
+        if not await self._click_login_control(page, sel.login_otp_method_button):
+            return {
+                "authenticated": False,
+                "status": "login_form_not_recognized",
+                "message": "לא נמצא הכפתור 'התחברות עם קוד חד פעמי'.",
+                "steps": steps,
+            }
+        steps.append("otp_login_chosen")
+
+        # Screen 2: phone/email radio + contact field (async transition, same URL)
+        both_options = sel.login_method_phone_option + sel.login_method_email_option
+        if not await self._wait_visible(page, both_options, 15_000):
+            error = await self._visible_error_text(page, sel.login_error_indicators)
+            return {
+                "authenticated": False,
+                "status": "id_rejected_or_timeout",
+                "message": error or "מסך בחירת אמצעי הקוד לא הופיע. ייתכן שמספר הת\"ז נדחה.",
+                "steps": steps,
+            }
+
         option = sel.login_method_phone_option if creds.method == "phone" else sel.login_method_email_option
         if await self._click_login_control(page, option):
             steps.append(f"method_{creds.method}_selected")
-            await page.wait_for_timeout(500)
+            await self._wait_visible(
+                page,
+                sel.login_phone_input if creds.method == "phone" else sel.login_email_input,
+                5_000,
+            )
 
         contact_sel = sel.login_phone_input if creds.method == "phone" else sel.login_email_input
         if not await self._fill_login_input(page, contact_sel, creds.contact):
@@ -429,6 +450,15 @@ class ShikumBrowserManager:
             "message": error or "לא הופיע שדה להזנת קוד לאחר בקשת הקוד.",
             "steps": steps,
         }
+
+    async def _wait_visible(self, page: Any, candidates: tuple[str, ...], timeout_ms: int) -> Any | None:
+        waited = 0
+        while True:
+            loc = await self._first_visible(page, candidates)
+            if loc is not None or waited >= timeout_ms:
+                return loc
+            await page.wait_for_timeout(500)
+            waited += 500
 
     async def ensure_session(self, wait_timeout_seconds: int = 120) -> dict[str, Any]:
         """Open myshikum.mod.gov.il and make sure the session is authenticated.
@@ -504,8 +534,20 @@ class ShikumBrowserManager:
             }
         await self._click_login_control(page, self.selectors.login_verify_button)
 
+        # After verification B2C enables #continue[form='attributeVerification'].
+        continue_clicked = False
         waited = 0
         while waited < 30_000:
+            if not continue_clicked and await self._on_login_host(page):
+                btn = await self._first_visible(page, self.selectors.login_final_continue_button)
+                if btn is not None:
+                    try:
+                        enabled = await btn.is_enabled() if hasattr(btn, "is_enabled") else True
+                    except Exception:
+                        enabled = False
+                    if enabled:
+                        await btn.click()
+                        continue_clicked = True
             if await self._is_logged_in(page):
                 self._otp_pending = False
                 return {

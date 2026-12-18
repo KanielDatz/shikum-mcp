@@ -99,27 +99,54 @@ class RedirectingPage(FakePage):
 
 
 def _login_page() -> tuple[RedirectingPage, dict[str, FakeElement]]:
+    """Mirrors the mapped 3-screen B2C_1A_PA_signin flow."""
     logged_in = FakeElement(
         selector="button[aria-label='הצוות שלך']", tag="button", aria_label="הצוות שלך", visible=False
     )
-    otp = FakeElement(
-        selector="input[autocomplete='one-time-code']",
-        tag="input",
-        autocomplete="one-time-code",
+    final_continue = FakeElement(
+        selector="#continue[form='attributeVerification']",
+        tag="button",
+        el_type="submit",
         visible=False,
+        opens_options=[logged_in],
     )
+    otp = FakeElement(selector="#verificationCode", tag="input", el_id="verificationCode", visible=False)
+    verify = FakeElement(
+        selector="#DisplayControlVerification_but_verify_code",
+        tag="button",
+        visible=False,
+        opens_options=[final_continue],
+    )
+    phone_radio = FakeElement(selector="#otp-phone", tag="input", el_type="radio", visible=False)
+    email_radio = FakeElement(selector="#otp-email", tag="input", el_type="radio", visible=False)
+    phone = FakeElement(selector="#phone-number", tag="input", el_id="phone-number", visible=False)
+    email = FakeElement(selector="#email", tag="input", el_type="email", visible=False)
+    send = FakeElement(
+        selector="#continue-button", tag="button", visible=False, opens_options=[otp, verify]
+    )
+    phone_radio.opens_options = [phone]
+    email_radio.opens_options = [email]
     els = {
-        "input[placeholder='תעודת זהות (חובה)']": FakeElement(
-            selector="input[placeholder='תעודת זהות (חובה)']", tag="input", placeholder="תעודת זהות (חובה)"
+        "input[type='number'][placeholder*='תעודת זהות']": FakeElement(
+            selector="input[type='number'][placeholder*='תעודת זהות']",
+            tag="input",
+            el_type="number",
+            placeholder="תעודת זהות (חובה)",
         ),
-        "input[type='tel']": FakeElement(selector="input[type='tel']", tag="input", el_type="tel"),
-        "button:has-text('שליחת קוד')": FakeElement(
-            selector="button:has-text('שליחת קוד')", tag="button", text="שליחת קוד", opens_options=[otp]
+        "button:has-text('התחברות עם קוד חד פעמי')": FakeElement(
+            selector="button:has-text('התחברות עם קוד חד פעמי')",
+            tag="button",
+            text="התחברות עם קוד חד פעמי",
+            opens_options=[phone_radio, email_radio, send],
         ),
-        "input[autocomplete='one-time-code']": otp,
-        "button:has-text('אימות')": FakeElement(
-            selector="button:has-text('אימות')", tag="button", text="אימות", opens_options=[logged_in]
-        ),
+        "#otp-phone": phone_radio,
+        "#otp-email": email_radio,
+        "#phone-number": phone,
+        "#email": email,
+        "#continue-button": send,
+        "#verificationCode": otp,
+        "#DisplayControlVerification_but_verify_code": verify,
+        "#continue[form='attributeVerification']": final_continue,
         "button[aria-label='הצוות שלך']": logged_in,
     }
     return RedirectingPage(els, logged_in), els
@@ -134,8 +161,10 @@ def test_auto_login_fills_id_and_phone_then_completes_with_otp(tmp_path: Path, m
     out = asyncio.run(mgr.ensure_session(wait_timeout_seconds=5))
     assert out["status"] == "otp_required"
     assert out["authenticated"] is False
-    assert els["input[placeholder='תעודת זהות (חובה)']"].value == VALID_ID
-    assert els["input[type='tel']"].value == "0501234567"
+    assert els["input[type='number'][placeholder*='תעודת זהות']"].value == VALID_ID
+    assert els["#otp-phone"].clicks == 1
+    assert els["#phone-number"].value == "0501234567"
+    assert els["#continue-button"].clicks == 1
     # Credentials never leak into the tool result
     assert VALID_ID not in json.dumps(out, ensure_ascii=False)
     assert "0501234567" not in json.dumps(out, ensure_ascii=False)
@@ -145,16 +174,17 @@ def test_auto_login_fills_id_and_phone_then_completes_with_otp(tmp_path: Path, m
 
     done = asyncio.run(mgr.submit_login_otp("123 456"))
     assert done["authenticated"] is True
-    assert els["input[autocomplete='one-time-code']"].value == "123456"
+    assert els["#verificationCode"].value == "123456"
+    assert els["#DisplayControlVerification_but_verify_code"].clicks == 1
+    assert els["#continue[form='attributeVerification']"].clicks == 1
 
 
 def test_login_inputs_are_never_typed_off_the_login_host(tmp_path: Path):
-    id_input = FakeElement(
-        selector="input[placeholder='תעודת זהות (חובה)']", tag="input", placeholder="תעודת זהות (חובה)"
-    )
-    page = FakePage({"input[placeholder='תעודת זהות (חובה)']": id_input}, url=PERSONAL_AREA_URL)
+    sel = "input[type='number'][placeholder*='תעודת זהות']"
+    id_input = FakeElement(selector=sel, tag="input", el_type="number", placeholder="תעודת זהות (חובה)")
+    page = FakePage({sel: id_input}, url=PERSONAL_AREA_URL)
     mgr = _make_manager_with_page(tmp_path, page)
-    ok = asyncio.run(mgr._fill_login_input(page, ("input[placeholder='תעודת זהות (חובה)']",), VALID_ID))
+    ok = asyncio.run(mgr._fill_login_input(page, (sel,), VALID_ID))
     assert ok is False
     assert id_input.value is None
 
@@ -163,7 +193,6 @@ def test_action_on_login_page_returns_login_required(tmp_path: Path, monkeypatch
     monkeypatch.setenv("SHIKUM_ID_NUMBER", VALID_ID)
     monkeypatch.setenv("SHIKUM_LOGIN_EMAIL", "me@example.com")
     page, els = _login_page()
-    els["input[type='email']"] = FakeElement(selector="input[type='email']", tag="input", el_type="email")
     mgr = _make_manager_with_page(tmp_path, page)
     receipt = tmp_path / "r.pdf"
     receipt.write_bytes(b"%PDF")
@@ -173,7 +202,9 @@ def test_action_on_login_page_returns_login_required(tmp_path: Path, monkeypatch
     )
     assert res.status == "login_required"
     assert res.submitted is False
-    assert els["input[type='email']"].value == "me@example.com"
+    assert els["#otp-email"].clicks == 1
+    assert els["#email"].value == "me@example.com"
+    assert els["#phone-number"].value is None
 
 
 # ---------------- submission ----------------

@@ -76,89 +76,66 @@ class PortalSelectors:
 
     # ---- Unattended login on login.myshikum.mod.gov.il (Azure AD B2C) ----
     # Used ONLY on the login host, with credentials read from the local machine.
-    login_otp_method_button: tuple[str, ...] = (
-        "button:has-text('התחברות עם קוד חד פעמי')",
-        "a:has-text('התחברות עם קוד חד פעמי')",
-        "[role='tab']:has-text('קוד חד פעמי')",
-    )
+    # Mapped from the live B2C_1A_PA_signin custom policy (3 screens on one URL):
+    # (1) ID number -> 'התחברות עם קוד חד פעמי'; (2) phone/email radio + contact -> #continue-button;
+    # (3) #verificationCode -> verify -> #continue[form='attributeVerification'].
     login_id_input: tuple[str, ...] = (
+        "input[type='number'][placeholder*='תעודת זהות']",
         "input[placeholder='תעודת זהות (חובה)']",
         "input[placeholder*='תעודת זהות']",
         "input[aria-label*='תעודת זהות']",
-        "input[name*='identity' i]",
-        "input[id*='identity' i]",
-        "input[id*='userId' i]",
-        "input[name*='tz' i]",
+    )
+    login_otp_method_button: tuple[str, ...] = (
+        "button:has-text('התחברות עם קוד חד פעמי')",
+        "a:has-text('התחברות עם קוד חד פעמי')",
     )
     login_method_phone_option: tuple[str, ...] = (
-        "label:has-text('טלפון נייד')",
-        "[role='radio']:has-text('טלפון')",
-        "[role='tab']:has-text('טלפון')",
-        "label:has-text('SMS')",
-        "label:has-text('טלפון')",
+        "#otp-phone",
+        "input[name='otp-option'][id*='phone' i]",
+        "label:has-text('נייד')",
     )
     login_method_email_option: tuple[str, ...] = (
+        "#otp-email",
+        "input[name='otp-option'][id*='email' i]",
         "label:has-text('דואר אלקטרוני')",
-        "[role='radio']:has-text('דוא')",
-        "[role='tab']:has-text('דוא')",
-        "label:has-text('דוא\"ל')",
-        "label:has-text('מייל')",
     )
     login_phone_input: tuple[str, ...] = (
-        "input[type='tel']",
+        "#phone-number",
+        "input[name='phone']",
+        "input[autocomplete='tel']",
         "input[placeholder*='טלפון']",
-        "input[placeholder*='נייד']",
-        "input[aria-label*='טלפון']",
-        "input[name*='phone' i]",
-        "input[id*='phone' i]",
-        "input[name*='mobile' i]",
     )
     login_email_input: tuple[str, ...] = (
+        "#email",
         "input[type='email']",
-        "input[placeholder*='דוא']",
-        "input[placeholder*='מייל']",
-        "input[aria-label*='דוא']",
-        "input[name*='email' i]",
-        "input[id*='email' i]",
+        "input[placeholder*='דואר אלקטרוני']",
     )
     login_send_code_button: tuple[str, ...] = (
-        "button:has-text('שליחת קוד')",
-        "button:has-text('שלח קוד')",
-        "button:has-text('קבלת קוד')",
-        "button#sendCode",
-        "button#next",
-        "button#continue",
-        "button:has-text('המשך')",
-        "button:has-text('כניסה')",
-        "button:has-text('התחברות')",
-        "button[type='submit']",
+        "#continue-button",
+        "button.blue.button",
     )
     login_otp_input: tuple[str, ...] = (
+        "#verificationCode",
+        "input[aria-label='verification Code']",
         "input[autocomplete='one-time-code']",
-        "input[name*='otp' i]",
-        "input[id*='otp' i]",
-        "input[id*='verificationCode' i]",
-        "input[name*='code' i]",
-        "input[placeholder*='קוד']",
-        "input[aria-label*='קוד']",
     )
     login_verify_button: tuple[str, ...] = (
-        "button#verifyCode",
-        "button:has-text('אימות')",
-        "button:has-text('אישור')",
-        "button:has-text('כניסה')",
-        "button:has-text('התחברות')",
-        "button#next",
+        "#DisplayControlVerification_but_verify_code",
+        "button.verifyCode",
+        "button[aria-label='Verify code']",
+    )
+    login_final_continue_button: tuple[str, ...] = (
+        "#continue[form='attributeVerification']",
         "button#continue",
-        "button:has-text('המשך')",
-        "button[type='submit']",
     )
     login_error_indicators: tuple[str, ...] = (
-        "[role='alert']",
-        ".error.itemLevel",
+        "#claimVerificationServerError",
+        "#fieldIncorrect",
+        "#requiredFieldMissing",
         ".error.pageLevel",
-        "#error",
-        ".Mui-error",
+        ".error_container",
+        ".error.itemLevel",
+        "[role='alert']",
     )
 
     # ---- Final submission (used ONLY by the submit_* tools) ----
