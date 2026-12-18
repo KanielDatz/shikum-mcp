@@ -212,7 +212,7 @@ def test_action_on_login_page_returns_login_required(tmp_path: Path, monkeypatch
 
 def _reimbursement_page(with_file_input: bool = True) -> tuple[FakePage, dict[str, FakeElement]]:
     success = FakeElement(
-        selector="text=הבקשה נשלחה", tag="div", text="הבקשה נשלחה בהצלחה", visible=False
+        selector="text=פנייתך התקבלה בהצלחה", tag="h1", text="פנייתך התקבלה בהצלחה", visible=False
     )
     els = {
         'button:has-text("תרופות")': FakeElement(
@@ -227,8 +227,8 @@ def _reimbursement_page(with_file_input: bool = True) -> tuple[FakePage, dict[st
             is_submit=True,
             opens_options=[success],
         ),
-        "text=הבקשה נשלחה": success,
-        "body": FakeElement(selector="body", tag="body", text="הבקשה נשלחה בהצלחה. מספר פנייה: 7781234"),
+        "text=פנייתך התקבלה בהצלחה": success,
+        "body": FakeElement(selector="body", tag="body", text="פנייתך התקבלה בהצלחה. מספר פנייה 26-7781234"),
     }
     if with_file_input:
         els["input[type='file']"] = FakeElement(selector="input[type='file']", tag="input", el_type="file")
@@ -247,10 +247,10 @@ def test_submit_reimbursement_sends_confirms_and_blocks_duplicates(tmp_path: Pat
     )
     assert res.status == "submitted"
     assert res.submitted is True
-    assert res.request_number == "7781234"
+    assert res.request_number == "26-7781234"
     assert len(page.submit_clicks) == 1
     ledger = json.loads((tmp_path / "state" / "submissions.json").read_text(encoding="utf-8"))
-    assert list(ledger.values())[0]["request_number"] == "7781234"
+    assert list(ledger.values())[0]["request_number"] == "26-7781234"
 
     # Same receipt again: skipped, no second click
     page2, _ = _reimbursement_page()
@@ -308,7 +308,7 @@ def test_submit_inquiry_and_quick_refund_wizard(tmp_path: Path):
     mgr.state_dir = tmp_path / "state"
     res = asyncio.run(mgr.prepare_inquiry_draft("ימי הבראה", "הבראה", "שלום, מה היתרה?", submit=True))
     assert res.status == "submitted"
-    assert res.request_number == "7781234"
+    assert res.request_number == "26-7781234"
 
     # Quick refund: upload, press 'המשך' once, then final send appears
     inv = tmp_path / "equip.pdf"
@@ -340,6 +340,36 @@ def test_submit_inquiry_and_quick_refund_wizard(tmp_path: Path):
     assert len(qpage.submit_clicks) == 1
 
 
+class _NavigatingActions(list):
+    """Action log that moves the fake page to the /success route when send is clicked."""
+
+    def __init__(self, page: FakePage) -> None:
+        super().__init__()
+        self._page = page
+
+    def append(self, action) -> None:  # type: ignore[override]
+        super().append(action)
+        if action[0] == "click" and action[1] == "button[aria-label='שליחת הבקשה']":
+            self._page.url = "https://myshikum.mod.gov.il/universalRequest/1/12/129/success"
+
+
+def test_success_detected_by_route_and_second_send_never_clicked(tmp_path: Path):
+    receipt = tmp_path / "r.pdf"
+    receipt.write_bytes(b"%PDF route")
+    page, els = _reimbursement_page()
+    del els["text=פנייתך התקבלה בהצלחה"]  # no heading match: rely on the URL alone
+    els["button[aria-label='שליחת הבקשה']"].opens_options = []
+    page.actions = _NavigatingActions(page)
+    mgr = _make_manager_with_page(tmp_path, page)
+    mgr.state_dir = tmp_path / "state"
+
+    res = asyncio.run(mgr.prepare_reimbursement_draft(str(receipt), "תרופות", 1.0, "2026-12-01", submit=True))
+    assert res.status == "submitted"
+    assert res.page_url.endswith("/success")
+    # The success page's follow-up 'שליחת הבקשה' is never pressed
+    assert len(page.submit_clicks) == 1
+
+
 def test_portal_form_helpers_still_refuse_id_fields(tmp_path: Path):
     """Child/spouse ID fields on the portal remain untouched even with login creds configured."""
     child_id = FakeElement(selector="input[name='identityNumber']", tag="input", name="identityNumber")
@@ -349,3 +379,16 @@ def test_portal_form_helpers_still_refuse_id_fields(tmp_path: Path):
     missing: list = []
     asyncio.run(mgr._fill_field(page, ("input[name='identityNumber']",), VALID_ID, "x", filled, missing))
     assert child_id.value is None
+
+
+def test_applies_row_parses_live_request_number_format():
+    from shikum_mcp.browser import ShikumBrowserManager
+
+    row = ShikumBrowserManager._parse_applies_row_text(
+        "פנייה באתר\nטיפול רפואי ובדיקות\nהבראה וחמי מרפא\nמספר פנייה\n26-1234581\n"
+        "תאריך עדכון\n3.12.2026\nמצב טיפול\nהטיפול הועבר לגורם מקצועי"
+    )
+    assert row is not None
+    assert row["request_number"] == "26-1234581"
+    assert row["last_update"] == "3.12.2026"
+    assert row["status"] == "הטיפול הועבר לגורם מקצועי"

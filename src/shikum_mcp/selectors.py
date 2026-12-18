@@ -149,21 +149,21 @@ class PortalSelectors:
         "button:has-text('המשך')",
         "button:has-text('הבא')",
     )
+    # Mapped: success route is /universalRequest/{group}/{topic}/{form}/success with
+    # heading 'פנייתך התקבלה בהצלחה'. That page has a SECOND 'שליחת הבקשה' (optional
+    # follow-up) which must never be clicked.
     submit_success_indicators: tuple[str, ...] = (
-        "text=הבקשה נשלחה",
-        "text=בקשתך נשלחה",
-        "text=בקשתך התקבלה",
-        "text=הפנייה נשלחה",
-        "text=פנייתך התקבלה",
-        "text=נשלחה בהצלחה",
+        "text=פנייתך התקבלה בהצלחה",
         "text=התקבלה בהצלחה",
-        "text=מספר פנייה",
-        "text=מספר הבקשה",
+        "text=הבקשה נשלחה",
+        "text=נשלחה בהצלחה",
     )
+    # Only field-level MUI errors: generic [role=alert] banners (e.g. 'מעבר לתהליך מותאם')
+    # are present on normal forms and must not be read as a rejection.
     form_error_indicators: tuple[str, ...] = (
-        ".Mui-error",
-        "[role='alert']",
+        "#request-note-helper-text.Mui-error",
         "p.MuiFormHelperText-root.Mui-error",
+        ".MuiFormHelperText-root.Mui-error",
     )
 
     # Shared universalRequest / generic reimbursement note & attachment chips
@@ -215,8 +215,9 @@ class PortalSelectors:
         "textarea[aria-label*='הערות']",
         "textarea",
     )
+    # Hidden input that renders only after an attachment-type chip is clicked
     reimbursement_file_input: tuple[str, ...] = (
-        "input#medical-equipment-upload",
+        "input[type='file'][aria-label='בחר קבצים להעלאה']",
         "input[type='file']",
     )
 
@@ -242,6 +243,7 @@ class PortalSelectors:
         "textarea",
     )
     inquiry_file_input: tuple[str, ...] = (
+        "input[type='file'][aria-label='בחר קבצים להעלאה']",
         "input[type='file']",
     )
 
@@ -270,6 +272,7 @@ class PortalSelectors:
 
     # Read-only /applies inquiry tracker row candidates
     applies_rows: tuple[str, ...] = (
+        "div.MuiAccordion-heading",
         "table tbody tr",
         "[role='row']",
         ".MuiAccordion-root",

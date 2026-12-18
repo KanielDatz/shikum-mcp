@@ -363,6 +363,7 @@ def test_prepare_inquiry_draft_fills_attaches_screenshots_and_never_submits(tmp_
     assert result.missing_fields == []
     assert result.filled_fields == {
         "category": "הבראה",
+        "topic_selected": "הבראה",
         "subject": "בירור יתרת ימי הבראה",
         "body": "שלום רב, אשמח לברר את יתרת ימי ההבראה השנתית שלי.",
         "attachments": ["doc1.pdf", "doc2.pdf"],
@@ -440,10 +441,10 @@ def test_live_mui_reimbursement_request_note_500_limit_and_chip(tmp_path: Path):
     receipt.write_bytes(b"%PDF-1.4 invoice")
 
     elements = {
-        'button:has-text("תרופות, ציוד ואביזרי עזר וטיפול רפואי")': FakeElement(
-            selector='button:has-text("תרופות, ציוד ואביזרי עזר וטיפול רפואי")',
+        'button:has-text("תרופות, ציוד וטיפול רפואי")': FakeElement(
+            selector='button:has-text("תרופות, ציוד וטיפול רפואי")',
             tag="button",
-            text="תרופות, ציוד ואביזרי עזר וטיפול רפואי",
+            text="תרופות, ציוד וטיפול רפואי",
         ),
         "#request-note": FakeElement(selector="#request-note", tag="textarea"),
         'button:has-text("חשבונית מס / קבלה")': FakeElement(
@@ -469,7 +470,7 @@ def test_live_mui_reimbursement_request_note_500_limit_and_chip(tmp_path: Path):
     result = asyncio.run(
         mgr.prepare_reimbursement_draft(
             file_path=str(receipt),
-            category="תרופות, ציוד ואביזרי עזר וטיפול רפואי",
+            category="תרופות, ציוד וטיפול רפואי",
             amount=320.50,
             date="2026-12-01",
             notes=long_notes,

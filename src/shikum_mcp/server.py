@@ -134,6 +134,11 @@ async def submit_reimbursement(
 ) -> dict[str, Any]:
     """Fill AND SEND a reimbursement request on myshikum.mod.gov.il/reimbursements.
 
+    Pass both category (e.g. 'תרופות, ציוד וטיפול רפואי') and subcategory
+    (e.g. 'ציוד ואביזרי עזר'): the form opens only after the subtopic is chosen.
+    Amount and date go into the free-text note, since the form has no dedicated fields.
+    The request number (format YY-NNNNNNN) may be assigned later; then check_inquiry_updates shows it.
+
     Fills topic/subtopic, amount/date/notes, attaches the receipt, clicks 'שליחת הבקשה' and
     waits for the portal confirmation. Returns status 'submitted' with request_number on success.
     Does not send if required fields are missing, or if the same receipt file was already sent

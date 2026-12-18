@@ -78,6 +78,7 @@ _ID_OR_OTP_TOKENS: tuple[str, ...] = (
 # Status keywords observed on https://myshikum.mod.gov.il/applies
 _KNOWN_APPLIES_STATUSES: tuple[str, ...] = (
     "התקבל מענה מהגורם המקצועי",
+    "הטיפול הועבר לגורם מקצועי",
     "בהמתנה לטיפול",
     "בטיפול",
     "טופל",
@@ -152,7 +153,8 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-_REQUEST_NUMBER_RE = re.compile(r"(?:מספר\s*(?:ה?פנייה|ה?בקשה|אסמכתא)\s*[:\-]?\s*)(\d{4,12})")
+# Live format on /applies: YY-NNNNNNN (e.g. 26-1234567); new requests show 'ייקבע בהמשך'.
+_REQUEST_NUMBER_RE = re.compile(r"\b(\d{2}-\d{7})\b")
 _OTP_RE = re.compile(r"^\d{4,8}$")
 
 
@@ -639,7 +641,10 @@ class ShikumBrowserManager:
         """Wait for a success message. Returns (confirmed, request_number, error_text)."""
         waited = 0
         while waited <= timeout_ms:
-            if await self._first_visible(page, self.selectors.submit_success_indicators) is not None:
+            on_success_route = urlparse(str(page.url)).path.rstrip("/").endswith("/success")
+            if on_success_route or (
+                await self._first_visible(page, self.selectors.submit_success_indicators) is not None
+            ):
                 match = _REQUEST_NUMBER_RE.search(await self._page_text(page))
                 return True, (match.group(1) if match else None), ""
             error = await self._visible_error_text(page, self.selectors.form_error_indicators)
@@ -795,7 +800,9 @@ class ShikumBrowserManager:
         if not clean:
             return False
         quoted = json.dumps(clean, ensure_ascii=False)
+        nav_label = json.dumps(f"נווט אל {clean}", ensure_ascii=False)
         candidates = (
+            f"button[aria-label={nav_label}]",
             f"button:has-text({quoted})",
             f"[role='button']:has-text({quoted})",
             f"a:has-text({quoted})",
@@ -920,15 +927,19 @@ class ShikumBrowserManager:
         if attachment_chip_label:
             chip_clicked = await self._click_visible_text(page, attachment_chip_label)
 
-        for sel in candidates:
-            loc = page.locator(sel).first
-            try:
-                if await loc.count() > 0:
-                    payload: str | list[str] = str(paths[0]) if len(paths) == 1 else [str(p) for p in paths]
-                    await loc.set_input_files(payload)
-                    return True, chip_clicked
-            except Exception:
-                continue
+        payload: str | list[str] = str(paths[0]) if len(paths) == 1 else [str(p) for p in paths]
+        # The hidden file input renders only after the chip is clicked: retry briefly.
+        for attempt in range(10):
+            for sel in candidates:
+                loc = page.locator(sel).first
+                try:
+                    if await loc.count() > 0:
+                        await loc.set_input_files(payload)
+                        return True, chip_clicked
+                except Exception:
+                    continue
+            if attempt < 9:
+                await page.wait_for_timeout(500)
         return False, chip_clicked
 
     async def diagnose_selectors(self, url: str | None = None) -> dict[str, Any]:
@@ -1052,6 +1063,9 @@ class ShikumBrowserManager:
                 filled["subcategory"] = subcategory
             else:
                 missing.append("subcategory")
+
+        # Subtopic navigates to /universalRequest/{group}/{topic}/{form}: wait for the form.
+        await self._wait_visible(page, self.selectors.reimbursement_notes, 10_000)
 
         # Try filling dedicated amount/date inputs if the selected sub-flow exposes them
         amount_missing: list[str] = []
@@ -1283,6 +1297,11 @@ class ShikumBrowserManager:
             else:
                 missing.append("subcategory")
 
+        # The live topic list is a flat set of subtopic buttons; either click opens the form.
+        if filled.get("subcategory") or (not subcategory and filled.get("category")):
+            filled["topic_selected"] = filled.get("subcategory") or filled["category"]
+        await self._wait_visible(page, self.selectors.inquiry_body, 10_000)
+
         # Dedicated subject input if present; otherwise prepend subject into #request-note
         subject_missing: list[str] = []
         await self._fill_field(
@@ -1332,7 +1351,7 @@ class ShikumBrowserManager:
             warnings=warnings,
             manual_steps_required=["בדיקת הטיוטה ולחיצה ידנית על כפתור 'שליחת הבקשה'."],
         )
-        required = ["category", "body"]
+        required = ["topic_selected", "body"]
         if resolved_attachments:
             required.append("attachments")
         return await self._finalize(
@@ -1490,7 +1509,9 @@ class ShikumBrowserManager:
             return None
         joined = " | ".join(lines)
 
-        req_match = re.search(r"(?:מספר\s*פנייה\s*[:\-]?\s*|#)?(\d{5,12})", joined)
+        req_match = _REQUEST_NUMBER_RE.search(joined) or re.search(
+            r"(?:מספר\s*פנייה\s*[:\-]?\s*|#)?(\d{5,12})", joined
+        )
         date_match = re.search(r"\b(\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4})\b", joined)
         status = next((st for st in _KNOWN_APPLIES_STATUSES if st in joined), "")
 

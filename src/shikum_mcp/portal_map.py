@@ -116,7 +116,7 @@ EXTERNAL_ACTION_ROUTES: dict[str, str] = {
 }
 
 REIMBURSEMENT_ENTRY_CATEGORIES: tuple[str, ...] = (
-    "תרופות, ציוד ואביזרי עזר וטיפול רפואי",
+    "תרופות, ציוד וטיפול רפואי",
     "טיפול נפשי עבורך ועבור המשפחה",
     "רכב ונסיעות",
     "לימודים",
