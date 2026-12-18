@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import urllib.request
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
@@ -375,9 +376,24 @@ def default_db_path() -> Path:
 _HEB_PREFIXES = "בהוכלמש"
 
 
+# Question words that match almost every page; dropped unless the query has nothing else.
+_STOPWORDS = {
+    # Hebrew
+    "איך", "מה", "מתי", "למה", "האם", "מי", "איפה", "כמה", "יש", "אין", "לי", "לך", "לו", "לה",
+    "לנו", "אני", "אתה", "את", "הוא", "היא", "של", "על", "עם", "אל", "גם", "רק", "כל", "זה", "זאת",
+    "מגיע", "מגיעה", "מגיעים", "אפשר", "רוצה", "צריך", "צריכה", "מקבלים", "לקבל", "מקבל", "עזרה",
+    "קיבלתי", "שלי", "או", "אם", "כי", "לא", "כן", "הרבה", "משהו", "בבקשה",
+    # English
+    "the", "a", "an", "i", "my", "me", "is", "are", "can", "what", "how", "do", "does", "get",
+    "for", "to", "of", "and", "or", "in", "on", "with", "help", "lost", "need", "want", "please",
+}
+
+
 def _query_tokens(query: str) -> list[str]:
     clean_q = re.sub(r"[^\w\u0590-\u05FF\s]", " ", query).strip()
-    return [t for t in clean_q.split() if len(t) >= 2]
+    tokens = [t for t in clean_q.split() if len(t) >= 2]
+    content = [t for t in tokens if t.lower() not in _STOPWORDS]
+    return content or tokens
 
 
 def _fts_expression(tokens: list[str]) -> str:
@@ -393,10 +409,17 @@ def _fts_expression(tokens: list[str]) -> str:
 class RightsKnowledgeBase:
     """Local SQLite FTS5 store for public Shikum eligibility information."""
 
-    def __init__(self, db_path: Path | None = None, corpus_path: Path | None = None) -> None:
+    def __init__(
+        self, db_path: Path | None = None, corpus_path: Path | None = None, embedder: Any = None
+    ) -> None:
         self.db_path = db_path or default_db_path()
         self.corpus_path = corpus_path or DEFAULT_CORPUS_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._vector_index: Any = None
+        self._embedder_override: Any = embedder
+        self._build_thread: threading.Thread | None = None
+        self._build_lock = threading.Lock()
+        self._build_error = ""
         self._init_db()
         self._init_site_index()
 
@@ -504,16 +527,15 @@ class RightsKnowledgeBase:
             }
         return {"pages": pages, "sections": sections, "crawled_at": crawled, "pages_by_category": by_cat}
 
-    def search_site(
-        self, query: str, category: str | None = None, limit: int = 8
-    ) -> list[dict[str, Any]]:
-        """Search the crawled site per section; returns snippet + official URL."""
+    # ---------------- retrieval (keyword + optional embeddings) ----------------
+
+    def _keyword_hits(self, query: str, category: str | None, n: int) -> list[tuple[int, str]]:
+        """(section_id, snippet) ranked by weighted bm25."""
         tokens = _query_tokens(query)
         if not tokens:
             return []
         sql = """
-            SELECT p.title, p.url, p.category, p.lastmod, p.crawled_at,
-                   s.heading, s.text,
+            SELECT s.id AS sid,
                    snippet(site_fts, 2, '«', '»', ' … ', 40) AS snippet,
                    bm25(site_fts, 6.0, 4.0, 1.0, 1.0)
                      -- bm25 is negative: scaling toward 0 ranks news/groups/hotels lower
@@ -530,13 +552,141 @@ class RightsKnowledgeBase:
             sql += " AND (p.category LIKE ? OR p.section = ?)"
             params += [f"%{category}%", category]
         sql += " ORDER BY rank LIMIT ?"
-        params.append(limit * 6)
+        params.append(n)
         with self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            return [(int(r["sid"]), r["snippet"]) for r in conn.execute(sql, params).fetchall()]
+
+    def _vectors(self) -> Any:
+        if self._vector_index is None:
+            from shikum_mcp.rag import VectorIndex
+
+            self._vector_index = VectorIndex(self._connect, self._corpus_signature())
+        return self._vector_index
+
+    def _embedder(self) -> Any:
+        """Loads the model (downloads it on first use): call only off the request path or when ready."""
+        if self._embedder_override is not None:
+            return self._embedder_override
+        from shikum_mcp.rag import default_embedder
+
+        return default_embedder()
+
+    def _model_name(self) -> str | None:
+        if self._embedder_override is not None:
+            return str(self._embedder_override.name)
+        from shikum_mcp.rag import semantic_model_name
+
+        return semantic_model_name()
+
+    def semantic_status(self) -> str:
+        """ready | building | not_built | failed | unavailable (rag extra missing or disabled)."""
+        if self._build_thread is not None and self._build_thread.is_alive():
+            return "building"
+        if self._build_error:
+            return "failed"
+        name = self._model_name()
+        if name is None:
+            return "unavailable"
+        try:
+            return "ready" if self._vectors().is_built(name) else "not_built"
+        except Exception:
+            return "unavailable"
+
+    def build_vectors(self, log: Any = None, force: bool = False) -> int:
+        name = self._model_name()
+        if name is None:
+            return 0
+        vi = self._vectors()
+        with self._build_lock:
+            if not force and vi.is_built(name):
+                return 0
+            emb = self._embedder()
+            if emb is None:
+                raise RuntimeError("embedding model could not be loaded")
+            return vi.build(emb, log=log)
+
+    def start_background_build(self) -> str:
+        """Embed the corpus in a background thread so tool calls never block on it."""
+        status = self.semantic_status()
+        if status != "not_built":
+            return status
+
+        def run() -> None:
+            try:
+                self.build_vectors()
+            except Exception as exc:  # model download blocked, out of disk, ...
+                self._build_error = f"{type(exc).__name__}: {exc}"
+
+        self._build_thread = threading.Thread(target=run, name="shikum-embed", daemon=True)
+        self._build_thread.start()
+        return "building"
+
+    def _semantic_hits(self, query: str, n: int) -> list[tuple[int, str]]:
+        if self.semantic_status() != "ready":
+            return []
+        try:
+            emb = self._embedder()
+            return [(sid, passage) for sid, _score, passage in self._vectors().search(emb, query, n)]
+        except Exception:
+            return []
+
+    def search_site(
+        self, query: str, category: str | None = None, limit: int = 8, mode: str = "hybrid"
+    ) -> list[dict[str, Any]]:
+        """Search the crawled site per section; returns text + official URL.
+
+        mode: "hybrid" (keyword + meaning, fused), "keyword", or "semantic".
+        Falls back to keyword when embeddings are not available.
+        """
+        from shikum_mcp.rag import rrf_merge
+
+        pool = limit * 6
+        kw = self._keyword_hits(query, category, pool) if mode != "semantic" else []
+        sem = self._semantic_hits(query, pool) if mode != "keyword" else []
+        snippets: dict[int, str] = {}
+        for sid, snip in kw:
+            snippets.setdefault(sid, snip)
+        matched_by: dict[int, set[str]] = {}
+        for sid, _ in kw:
+            matched_by.setdefault(sid, set()).add("keyword")
+        for sid, _ in sem:
+            matched_by.setdefault(sid, set()).add("meaning")
+        ranked = [sid for sid, _ in rrf_merge([[s for s, _ in kw], [s for s, _ in sem]])]
+        if not ranked:
+            return []
+
+        marks = ",".join("?" * len(ranked))
+        with self._connect() as conn:
+            rows = {
+                int(r["sid"]): r
+                for r in conn.execute(
+                    f"""
+                    SELECT s.id AS sid, s.heading, s.text, p.title, p.url, p.category, p.section,
+                           p.lastmod, p.crawled_at
+                    FROM site_sections s JOIN site_pages p ON p.id = s.page_id
+                    WHERE s.id IN ({marks})
+                    """,
+                    ranked,
+                ).fetchall()
+            }
+        if sem:
+            # Re-apply the soft penalties to the fused list (keyword ranking already has them)
+            def weight(sid: int) -> float:
+                sec = rows[sid]["section"] if sid in rows else ""
+                return 0.6 if sec in ("updates", "groups", "hotels") else 1.0
+
+            pos = {sid: i for i, sid in enumerate(ranked)}
+            ranked.sort(key=lambda sid: pos[sid] / weight(sid))
+
         out: list[dict[str, Any]] = []
         per_page: dict[str, int] = {}
         seen_text: set[str] = set()
-        for r in rows:
+        for sid in ranked:
+            r = rows.get(sid)
+            if r is None:
+                continue
+            if category and category not in r["category"] and r["section"] != category:
+                continue
             # The site repeats identical sections across pages: show each paragraph once
             key = re.sub(r"\s+", " ", r["text"])[:400]
             if key in seen_text:
@@ -551,17 +701,47 @@ class RightsKnowledgeBase:
                 {
                     "page_title": r["title"],
                     "section": r["heading"],
-                    "snippet": r["snippet"],
+                    "snippet": snippets.get(sid) or text[:240],
                     "text": text if len(text) <= 1500 else text[:1500] + " …",
                     "official_url": r["url"],
                     "category": r["category"],
                     "page_updated": r["lastmod"],
                     "crawled_at": r["crawled_at"],
+                    "matched_by": sorted(matched_by.get(sid, set())),
                 }
             )
             if len(out) >= limit:
                 break
         return out
+
+    def retrieve(self, question: str, k: int = 6, category: str | None = None) -> dict[str, Any]:
+        """RAG-ready answer context: numbered passages to cite as [n], plus their sources."""
+        from shikum_mcp.rag import format_context
+
+        status = self.semantic_status()
+        if status == "not_built":
+            status = self.start_background_build()
+        out_status = status
+        if status == "failed":
+            out_status = f"failed: {self._build_error}"
+        hits = self.search_site(question, category=category, limit=k)
+        return {
+            "question": question,
+            "retrieval": "hybrid" if status == "ready" else "keyword",
+            "semantic_index": out_status,
+            "context": format_context(hits),
+            "sources": [
+                {
+                    "n": i,
+                    "title": h["page_title"],
+                    "section": h["section"],
+                    "url": h["official_url"],
+                    "page_updated": h["page_updated"],
+                }
+                for i, h in enumerate(hits, 1)
+            ],
+            "hits": hits,
+        }
 
     def get_page(self, ref: str) -> dict[str, Any] | None:
         """Full page by URL, path, or (partial) title."""

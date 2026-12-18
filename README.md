@@ -17,7 +17,7 @@
 5. **הפרדת טפסי GovForms ומערכות חיצוניות:**
    - פעולות המפנות לטפסי `govforms.gov.il`, `myvisit.com` ו-`recognition.mod.gov.il` מזוהות דרך `lookup_portal_action` ומוצגות כקישורים רשמיים ישירים במקום לנסות למלא אותן כטופסי React.
 
-## כלים (19 MCP Tools)
+## כלים (20 MCP Tools)
 | כלי | מצב | תיאור |
 |---|---|---|
 | `ensure_shikum_session` | התחברות | זיהוי סשן קיים, או מילוי ת"ז + טלפון/דוא"ל מהתצורה המקומית ובקשת קוד חד פעמי (`otp_required`). ללא תצורה: המתנה להתחברות ידנית. |
@@ -35,6 +35,7 @@
 | `list_request_taxonomy` | מקומי (Offline) | חיפוש וצפייה בכל 13 הנושאים ו-~110 תתי-הנושאים של `/universalRequest/3` וקטגוריות ההחזר. |
 | `lookup_portal_action` | מקומי (Offline) | ניתוב פעולה לכתובת המדויקת ב-`myshikum.mod.gov.il` או לזיהוי טופס חיצוני (`govforms.gov.il` / `myvisit.com` / `recognition.mod.gov.il`). |
 | `search_public_rights` | מקומי (Offline) | חיפוש בכל האתר הפומבי לפי פסקאות: קטע רלוונטי, טקסט מלא של הפסקה וקישור רשמי. |
+| `ask_public_rights` | מקומי (Offline) | RAG: שאלה בשפה חופשית (עברית או אנגלית) ← פסקאות ממוספרות [1]..[k] עם כותרת, תאריך וקישור רשמי, מוכנות לציטוט. |
 | `get_public_page` | מקומי (Offline) | טקסט מלא של עמוד לפי כתובת, נתיב או כותרת (למשל `/rights/injury-type/leg-amputee`). |
 | `list_public_pages` | מקומי (Offline) | רשימת עמודים לפי קטגוריה או מדור. |
 | `list_public_rights_categories` | מקומי (Offline) | סטטיסטיקה של המאגר: עמודים לפי קטגוריה, תאריך איסוף וסיכומים ידניים. |
@@ -125,6 +126,24 @@ export SHIKUM_SELECTORS_FILE="$(pwd)/selectors.local.json"
 shikum-mcp-crawl-site --skill-references shikum-assistant/references
 ```
 הפקודה מעדכנת גם את `shikum-assistant/references/` (אינדקס העמודים ומדריכי הזכויות המלאים), כך שהסקיל אינפורמטיבי גם בלי השרת.
+
+## חיפוש לפי משמעות (RAG מקומי, אופציונלי)
+בלי תוספות, החיפוש הוא לפי מילים (SQLite FTS5). עם התוספת `rag` מתווסף חיפוש לפי משמעות, שמוצא גם ניסוחים אחרים ("כסף לבגדים" ← מענק ביגוד, "help paying for university" ← מימון שכר לימוד):
+```bash
+pip install -e ".[rag]"
+shikum-mcp-build-index            # אופציונלי: בנייה מראש (כ-1.5 דקות במעבד רגיל)
+```
+- מודל רב-לשוני קטן (`paraphrase-multilingual-MiniLM-L12-v2`, כ-220MB) רץ על המחשב שלך דרך `fastembed` (ONNX, ללא GPU). השאלות לא נשלחות לשום שרת.
+- המודל יורד פעם אחת מ-Hugging Face. אחר כך הכול עובד בלי רשת.
+- אם לא בנית מראש, האינדקס נבנה ברקע בפעם הראשונה שמחפשים, ועד שהוא מוכן החיפוש לפי מילים בלבד (`semantic_index: "building"`).
+- האינדקס נשמר באותו קובץ SQLite ונבנה מחדש אוטומטית כשהמאגר מתעדכן.
+
+| משתנה | ברירת מחדל | תיאור |
+|---|---|---|
+| `SHIKUM_MODEL_DIR` | `~/.cache/shikum-mcp/models` | איפה לשמור את המודל |
+| `SHIKUM_EMBED_MODEL` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | כל מודל טקסט ש-fastembed תומך בו |
+| `SHIKUM_SEMANTIC` | `1` | `0` מכבה את החיפוש לפי משמעות |
+| `HF_HUB_DISABLE_XET` | — | `1` אם ההורדה נתקעת מאחורי פרוקסי (משתמש ב-CDN הרגיל במקום Xet) |
 
 ## הרצת בדיקות
 ```bash

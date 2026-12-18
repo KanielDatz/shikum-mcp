@@ -343,6 +343,8 @@ def search_public_rights(query: str, category: str | None = None, limit: int = 8
     Use get_public_page for the full text of one page.
     """
     kb = _get_rights_kb()
+    if kb.semantic_status() == "not_built":
+        kb.start_background_build()
     site_results = kb.search_site(query=query, category=category, limit=limit)
     results = kb.search(query=query, category=category)
     return {
@@ -354,7 +356,26 @@ def search_public_rights(query: str, category: str | None = None, limit: int = 8
         "site_results": site_results,
         "results": results,
         "corpus": {k: v for k, v in kb.site_stats().items() if k != "pages_by_category"},
+        "semantic_index": kb.semantic_status(),
     }
+
+
+@mcp.tool()
+def ask_public_rights(question: str, k: int = 6, category: str | None = None) -> dict[str, Any]:
+    """RAG retrieval over the public shikum.mod.gov.il site: the best passages for a question.
+
+    Ask in natural language, Hebrew or English ('מגיע לי משהו על ביגוד?', 'help with rent').
+    Returns `context`: numbered passages [1]..[k], each with title, date and official URL, and
+    `sources`. Answer ONLY from the context, cite as [n], link the URL, give dates for amounts,
+    and say so if the context does not answer the question.
+    Retrieval is hybrid (keyword + meaning) once the local embedding index is built (it builds
+    itself in the background on first use when the `rag` extra is installed), keyword-only before.
+    """
+    out = _get_rights_kb().retrieve(question, k=max(1, min(int(k), 15)), category=category)
+    out.pop("hits", None)
+    out["disclaimer"] = DISCLAIMER_HE
+    out["privacy_notice"] = "חיפוש מקומי במידע פומבי בלבד. השאלה אינה נשלחת לשום שרת."
+    return out
 
 
 @mcp.tool()

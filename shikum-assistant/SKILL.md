@@ -58,7 +58,8 @@ description: >
 ### 4. מידע וזכויות (לבעל החשבון ולסוכן)
 כל האתר הפומבי `shikum.mod.gov.il` (כ-800 עמודים: זכויות, טיפול רפואי, תגמולים, דיור, רכב, לימודים, משפחה, הכרה, עדכונים, בתי הבראה וקבוצות) מאונדקס מקומית לפי פסקאות.
 
-1. **חיפוש:** `search_public_rights(query)` מחזיר ב-`site_results` את הפסקאות הרלוונטיות עם קישור רשמי. ענה מתוך הטקסט, צטט סכומים ותנאים כפי שהם, וצרף את הקישור. אל תמציא זכאות שאינה כתובה.
+1. **שאלה חופשית (מומלץ):** `ask_public_rights(question)` מחזיר `context` עם פסקאות ממוספרות [1]..[k] (כותרת, תאריך עדכון, קישור) ו-`sources`. ענה רק מתוך ה-context, צטט [n] וצרף את הקישור. אם ה-context לא עונה על השאלה, אמור זאת. אפשר לשאול בעברית או באנגלית ובניסוח חופשי.
+   **חיפוש לפי מילים:** `search_public_rights(query)` מחזיר ב-`site_results` את הפסקאות הרלוונטיות עם קישור רשמי. ענה מתוך הטקסט, צטט סכומים ותנאים כפי שהם, וצרף את הקישור. אל תמציא זכאות שאינה כתובה.
 2. **עמוד מלא:** `get_public_page("/rights/injury-type/leg-amputee")` או לפי חלק מהכותרת.
 3. **זכויות לפי סוג פגיעה** (`/rights/injury-type/`): `head` (פגיעת ראש), `mental` (פגיעה נפשית), `visual-impairment` (לקות ראייה), `hearing-impairment` (לקות שמיעה), `arm-amputee` (קטיעת יד), `leg-amputee` (קטיעת רגל), `paralysis` (שיתוק), `burns` (כוויות). מצב מיוחד: `/rights/rghts-situation/lone-soldiers` (חיילים בודדים). כשבעל החשבון שואל "מה מגיע לי", הצע את הרשימה ותן לו לבחור, ואל תשאל על פרטי הפציעה.
 4. **סכומים משתנים:** ציין שהמידע נכון ל-`crawled_at`/`page_updated` וקשר לעמוד הרשמי לבדיקת הסכום העדכני.
@@ -83,6 +84,7 @@ description: >
 - `check_inquiry_updates`
 - `list_request_taxonomy`
 - `lookup_portal_action`
+- `ask_public_rights`
 - `search_public_rights`
 - `get_public_page`
 - `list_public_pages`
