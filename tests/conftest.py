@@ -15,6 +15,10 @@ def _isolated_settings(monkeypatch, tmp_path):
     tests for the safe default (drafts_only) unset it.
     """
     monkeypatch.setenv("SHIKUM_CONFIG_FILE", str(tmp_path / "cfg" / "config.json"))
+    monkeypatch.setenv("SHIKUM_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    # legacy ./.shikum_state etc. in the working directory would otherwise be shared by tests
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("SHIKUM_ATTACHMENT_DIR", str(tmp_path))
     monkeypatch.setenv("SHIKUM_SEND_POLICY", "confirm_each")
     monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")

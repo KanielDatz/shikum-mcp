@@ -324,6 +324,11 @@ def run_checks(launch: bool = False, network: bool = False, login_dry_run: bool 
             )
         )
 
+    from shikum_mcp.settings import risky_switches
+
+    for warning in risky_switches(s):
+        out.append(_check("container_switch", "warn", warning))
+
     from shikum_mcp.browser import _proxy_from_env
 
     proxy = _proxy_from_env()
@@ -622,7 +627,59 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--json", action="store_true")
 
     sub.add_parser("show", help="print current settings (no secrets)")
+
+    purge = sub.add_parser("purge", help="delete local data: browser profile, screenshots, code log, /applies snapshot")
+    purge.add_argument("--history", action="store_true", help="also the list of sent receipts (duplicate protection)")
+    purge.add_argument("--credentials", action="store_true", help="also the stored ID number and phone/email")
+    purge.add_argument("--all", action="store_true", help="everything above plus the config file")
+    purge.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     return parser
+
+
+def purge_targets(history: bool, credentials: bool, everything: bool) -> list[Path]:
+    from shikum_mcp.settings import credentials_path, profile_dir, screenshot_dir, state_dir
+
+    st = state_dir()
+    targets = [profile_dir(), screenshot_dir(), st / "otp_requests.json", st / "applies_snapshot.json"]
+    if history or everything:
+        targets.append(st / "submissions.json")
+    if credentials or everything:
+        targets.append(credentials_path())
+    if everything:
+        targets.append(config_path())
+    return targets
+
+
+def run_purge(args: argparse.Namespace, reader: Callable[[str], str] = input) -> int:
+    targets = [p for p in purge_targets(args.history, args.credentials, args.all) if p.exists()]
+    drop_keyring = (args.credentials or args.all) and keyring_available()
+    if not targets and not drop_keyring:
+        print("אין מה למחוק.")
+        return 0
+    print("יימחקו:")
+    for p in targets:
+        print(f"  {p}")
+    if drop_keyring:
+        print("  פרטי ההתחברות במחזיק הסיסמאות (keyring)")
+    if not args.yes and not _yes(_ask("למחוק?", "no", ["yes", "no"], reader)):
+        print("לא נמחק דבר.")
+        return 1
+    for p in targets:
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+    if drop_keyring:
+        from shikum_mcp.credentials import KEYRING_SERVICE, _keyring
+
+        kr = _keyring()
+        for key in ("id_number", "phone", "email", "method"):
+            try:
+                kr.delete_password(KEYRING_SERVICE, key)
+            except Exception:
+                pass
+    print("נמחק.")
+    return 0
 
 
 def cli(argv: list[str]) -> int:
@@ -639,6 +696,8 @@ def cli(argv: list[str]) -> int:
             for c in checks:
                 print(f"[{c['status']:5}] {c['check']}: {c['detail']}")
         return 1 if any(c["status"] == "fail" for c in checks) else 0
+    if args.command == "purge":
+        return run_purge(args)
     if args.command == "show":
         s = load_settings()
         print(json.dumps({"config_file": str(config_path()), "settings": s.public_dict(), "credentials": credentials_status()}, ensure_ascii=False, indent=2))

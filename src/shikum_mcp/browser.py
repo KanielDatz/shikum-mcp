@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import asdict, dataclass, field
 import time
 from datetime import datetime, timedelta, timezone
@@ -46,7 +47,12 @@ from shikum_mcp.settings import (
     OTP_VALID_SECONDS,
     AttachmentRejected,
     ensure_private_dir,
+    MANUAL_MAX_CODE_REQUESTS,
     load_settings,
+    profile_dir as settings_profile_dir,
+    risky_switches,
+    screenshot_dir as settings_screenshot_dir,
+    state_dir as settings_state_dir,
     validate_attachment,
     write_private,
 )
@@ -141,6 +147,15 @@ def _is_id_or_otp_field(info: dict[str, str]) -> bool:
     return False
 
 
+def _is_allowed_navigation(url: str) -> bool:
+    """Main-frame navigation only to https://*.mod.gov.il (portal, login, public site)."""
+    parsed = urlparse(url)
+    if parsed.scheme in {"about", "data", "blob"}:
+        return parsed.scheme == "about"
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and (host == "mod.gov.il" or host.endswith(".mod.gov.il"))
+
+
 def _is_allowed_portal_url(url: str) -> bool:
     parsed = urlparse(url)
     return parsed.scheme == "https" and (parsed.hostname or "").lower() in ALLOWED_PORTAL_HOSTS
@@ -223,24 +238,15 @@ _OTP_RE = re.compile(r"^\d{4,8}$")
 
 
 def _default_profile_dir() -> Path:
-    custom = os.environ.get("SHIKUM_BROWSER_PROFILE", "").strip()
-    if custom:
-        return Path(custom).expanduser().resolve()
-    return (Path.cwd() / ".browser_profile").resolve()
+    return settings_profile_dir()
 
 
 def _default_screenshot_dir() -> Path:
-    custom = os.environ.get("SHIKUM_SCREENSHOT_DIR", "").strip()
-    if custom:
-        return Path(custom).expanduser().resolve()
-    return (Path.cwd() / ".draft_screenshots").resolve()
+    return settings_screenshot_dir()
 
 
 def _default_state_dir() -> Path:
-    custom = os.environ.get("SHIKUM_STATE_DIR", "").strip()
-    if custom:
-        return Path(custom).expanduser().resolve()
-    return (Path.cwd() / ".shikum_state").resolve()
+    return settings_state_dir()
 
 
 @dataclass
@@ -293,6 +299,7 @@ class ShikumBrowserManager:
         self._context: Any = None
         self._page: Any = None
         self._otp_pending: bool = False
+        self.blocked_navigations: list[str] = []
 
     async def _ensure_context(self) -> Any:
         if self._context is not None and self._page is not None:
@@ -315,12 +322,29 @@ class ShikumBrowserManager:
         self._context = await self._pw.chromium.launch_persistent_context(
             **browser_launch_options(str(self.profile_dir))
         )
+        # Every top-level navigation is checked, whatever triggered it (a goto, a link, a
+        # redirect, page script): only https://*.mod.gov.il may load in the main frame.
+        await self._context.route("**/*", self._navigation_guard)
         self._page = (
             self._context.pages[0]
             if self._context.pages
             else await self._context.new_page()
         )
+        for warning in risky_switches():
+            print(f"[shikum-mcp] warning: {warning}", file=sys.stderr, flush=True)
         return self._page
+
+    async def _navigation_guard(self, route: Any) -> None:
+        request = route.request
+        try:
+            is_main_nav = request.is_navigation_request() and request.frame.parent_frame is None
+        except Exception:
+            is_main_nav = False
+        if is_main_nav and not _is_allowed_navigation(request.url):
+            self.blocked_navigations.append(urlparse(request.url).hostname or request.url[:60])
+            await route.abort("blockedbyclient")
+            return
+        await route.fallback()
 
     async def _first_visible(self, page: Any, candidates: tuple[str, ...]) -> Any | None:
         for selector in candidates:
@@ -513,21 +537,21 @@ class ShikumBrowserManager:
             out["message"] = "קוד חד פעמי כבר נשלח. " + out["message"]
             return out
 
-        # agent_email mode: at most 2 code requests per 10 minutes, so an agent loop
-        # cannot flood the mailbox or lock the account.
-        if load_settings().otp_mode == "agent_email":
-            recent = self._recent_code_requests()
-            if len(recent) >= AGENT_EMAIL_MAX_CODE_REQUESTS:
-                wait_s = int(AGENT_EMAIL_WINDOW_SECONDS - (time.time() - min(recent))) + 1
-                return {
-                    "authenticated": False,
-                    "status": "otp_rate_limited",
-                    "retry_after_seconds": wait_s,
-                    "message": (
-                        f"כבר נשלחו {len(recent)} קודים ב-10 הדקות האחרונות. לא נשלח קוד נוסף. "
-                        f"עצור, עדכן את בעל החשבון, ונסה שוב בעוד {wait_s // 60 + 1} דקות."
-                    ),
-                }
+        # At most 2 code requests per 10 minutes in agent_email mode (3 in manual mode), so a
+        # looping agent cannot flood the phone/mailbox or get the account locked.
+        limit = AGENT_EMAIL_MAX_CODE_REQUESTS if load_settings().otp_mode == "agent_email" else MANUAL_MAX_CODE_REQUESTS
+        recent = self._recent_code_requests()
+        if len(recent) >= limit:
+            wait_s = int(AGENT_EMAIL_WINDOW_SECONDS - (time.time() - min(recent))) + 1
+            return {
+                "authenticated": False,
+                "status": "otp_rate_limited",
+                "retry_after_seconds": wait_s,
+                "message": (
+                    f"כבר נשלחו {len(recent)} קודים ב-10 הדקות האחרונות. לא נשלח קוד נוסף. "
+                    f"עצור, עדכן את בעל החשבון, ונסה שוב בעוד {wait_s // 60 + 1} דקות."
+                ),
+            }
 
         # Screen 1: ID number, then 'התחברות עם קוד חד פעמי'.
         # The B2C page is a slow SPA: wait for the field, and reload once before giving up.

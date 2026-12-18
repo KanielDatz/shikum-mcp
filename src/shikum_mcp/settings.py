@@ -31,7 +31,11 @@ OTP_VALID_SECONDS = 300
 AGENT_EMAIL_MAX_CODE_REQUESTS = 2
 AGENT_EMAIL_WINDOW_SECONDS = 600
 
-ATTACHMENT_EXTENSIONS = (".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".doc", ".docx", ".txt", ".md")
+# What the portal accepts for upload; parse_receipt also reads plain-text receipts.
+UPLOAD_EXTENSIONS = (".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".doc", ".docx")
+PARSE_EXTENSIONS = UPLOAD_EXTENSIONS + (".txt", ".md")
+ATTACHMENT_EXTENSIONS = PARSE_EXTENSIONS
+MANUAL_MAX_CODE_REQUESTS = 3
 
 
 @dataclass
@@ -92,12 +96,66 @@ def _mask_proxy(proxy: str) -> str:
         return "***"
 
 
+def config_dir() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME", "").strip() or str(Path.home() / ".config")
+    return Path(base).expanduser().resolve() / "shikum-mcp"
+
+
+def data_dir() -> Path:
+    custom = os.environ.get("SHIKUM_DATA_DIR", "").strip()
+    if custom:
+        return Path(custom).expanduser().resolve()
+    base = os.environ.get("XDG_DATA_HOME", "").strip() or str(Path.home() / ".local" / "share")
+    return Path(base).expanduser().resolve() / "shikum-mcp"
+
+
+def _pick(env_key: str, legacy_name: str, default: Path) -> Path:
+    """env var > an existing legacy path in the working directory > the per-user default."""
+    custom = os.environ.get(env_key, "").strip()
+    if custom:
+        return Path(custom).expanduser().resolve()
+    legacy = (Path.cwd() / legacy_name).resolve()
+    if legacy.exists():
+        return legacy
+    return default
+
+
+def credentials_path() -> Path:
+    return _pick("SHIKUM_CREDENTIALS_FILE", ".shikum_credentials.json", config_dir() / "credentials.json")
+
+
+def profile_dir() -> Path:
+    return _pick("SHIKUM_BROWSER_PROFILE", ".browser_profile", data_dir() / "browser_profile")
+
+
+def screenshot_dir() -> Path:
+    return _pick("SHIKUM_SCREENSHOT_DIR", ".draft_screenshots", data_dir() / "screenshots")
+
+
+def state_dir() -> Path:
+    return _pick("SHIKUM_STATE_DIR", ".shikum_state", data_dir() / "state")
+
+
+def protected_paths() -> list[Path]:
+    """Never readable or uploadable as attachments, even inside the attachment folder."""
+    return [config_path().parent, config_dir(), credentials_path(), profile_dir(), screenshot_dir(), state_dir()]
+
+
+def risky_switches(s: "Settings | None" = None) -> list[str]:
+    s = s or load_settings()
+    out = []
+    if s.ignore_https_errors:
+        out.append("ignore_https_errors is on: TLS certificate errors are ignored (only for a proxy that re-signs TLS)")
+    if s.no_sandbox:
+        out.append("no_sandbox is on: Chromium runs without its sandbox (only for locked-down containers)")
+    return out
+
+
 def config_path() -> Path:
     custom = os.environ.get("SHIKUM_CONFIG_FILE", "").strip()
     if custom:
         return Path(custom).expanduser().resolve()
-    base = os.environ.get("XDG_CONFIG_HOME", "").strip() or str(Path.home() / ".config")
-    return Path(base).expanduser().resolve() / "shikum-mcp" / "config.json"
+    return config_dir() / "config.json"
 
 
 # ---------------- private files ----------------
@@ -262,21 +320,36 @@ class AttachmentRejected(ValueError):
     """The file is outside the allowed folder, too big, or of an unsupported type."""
 
 
-def validate_attachment(raw_path: str, settings: Settings | None = None) -> Path:
-    """Resolve a path (following symlinks) and require it to sit inside the attachment folder."""
+def validate_attachment(raw_path: str, settings: Settings | None = None, purpose: str = "upload") -> Path:
+    """Require a regular file (not a symlink) inside the attachment folder, of an allowed type and size.
+
+    purpose "upload": portal file types only; "parse": also plain-text receipts.
+    """
     s = settings or load_settings()
     root = s.attachment_root()
-    path = Path(raw_path).expanduser()
-    if not path.is_absolute():
-        path = root / path
-    path = path.resolve()
+    given = Path(raw_path).expanduser()
+    if not given.is_absolute():
+        given = root / given
+    # Any symlink on the way (the file or a folder under the inbox) is refused outright.
+    probe = Path(os.path.abspath(given))
+    while True:
+        if probe.is_symlink():
+            raise AttachmentRejected("קישורים סימבוליים (symlink) אינם מותרים כקבצים מצורפים.")
+        if probe == root or probe.parent == probe or not probe.is_relative_to(root):
+            break
+        probe = probe.parent
+    path = given.resolve()
     if not path.is_relative_to(root):
         raise AttachmentRejected(
             f"הקובץ מחוץ לתיקיית הקבצים המותרת ({root}). העתק אותו לשם או שנה את attachment_dir ב-shikum-mcp init."
         )
+    for protected in protected_paths():
+        if path == protected or path.is_relative_to(protected):
+            raise AttachmentRejected("קבצי ההגדרות, פרטי ההתחברות והמצב של shikum-mcp אינם מותרים כקבצים מצורפים.")
     if not path.exists() or not path.is_file():
         raise FileNotFoundError(f"File not found: {path}")
-    if path.suffix.lower() not in ATTACHMENT_EXTENSIONS:
+    allowed = UPLOAD_EXTENSIONS if purpose == "upload" else PARSE_EXTENSIONS
+    if path.suffix.lower() not in allowed:
         raise AttachmentRejected(f"סוג קובץ לא נתמך: {path.suffix or '(ללא סיומת)'}")
     size_mb = path.stat().st_size / (1024 * 1024)
     if size_mb > s.max_file_mb:

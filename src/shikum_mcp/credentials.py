@@ -7,7 +7,8 @@ never written to logs or screenshots metadata. Only masked forms are ever surfac
 Sources (first match wins per field):
   1. Environment: SHIKUM_ID_NUMBER, SHIKUM_LOGIN_PHONE, SHIKUM_LOGIN_EMAIL, SHIKUM_LOGIN_METHOD
   2. OS keyring (service "shikum-mcp"), when the optional `keyring` package is installed
-  3. JSON file at SHIKUM_CREDENTIALS_FILE (default: ./.shikum_credentials.json, mode 0600):
+  3. JSON file at SHIKUM_CREDENTIALS_FILE (default: ~/.config/shikum-mcp/credentials.json, or
+     ./.shikum_credentials.json if that legacy file exists). Must be mode 0600 or it is refused:
      {"id_number": "...", "phone": "...", "email": "...", "method": "phone" | "email"}
 
 `shikum-mcp init` writes them; no MCP tool can.
@@ -67,10 +68,25 @@ class LoginCredentials:
 
 
 def _credentials_file() -> Path:
-    custom = os.environ.get("SHIKUM_CREDENTIALS_FILE", "").strip()
-    if custom:
-        return Path(custom).expanduser().resolve()
-    return (Path.cwd() / ".shikum_credentials.json").resolve()
+    from shikum_mcp.settings import credentials_path
+
+    return credentials_path()
+
+
+def check_private_file(path: Path) -> None:
+    """Refuse a credentials file that other users can read or that someone else owns."""
+    if os.name == "nt":
+        return
+    import stat as _stat
+
+    st = path.stat()
+    if st.st_uid != os.getuid():
+        raise CredentialsError(f"{path} is owned by another user; refusing to use it.")
+    if _stat.S_IMODE(st.st_mode) & 0o077:
+        raise CredentialsError(
+            f"{path} can be read by other users (mode {oct(_stat.S_IMODE(st.st_mode))}). "
+            f"Run: chmod 600 {path}   (or re-run shikum-mcp init)"
+        )
 
 
 KEYRING_SERVICE = "shikum-mcp"
@@ -166,9 +182,7 @@ def load_login_credentials() -> LoginCredentials | None:
     keyring_data = _keyring_data()
     path = _credentials_file()
     if path.exists():
-        from shikum_mcp.settings import tighten_file
-
-        tighten_file(path)
+        check_private_file(path)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:

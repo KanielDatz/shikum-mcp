@@ -198,9 +198,12 @@ def test_state_credentials_and_config_files_are_private(tmp_path: Path, monkeypa
     assert _mode(cred) == 0o600 and _mode(cred.parent) == 0o700
     assert load_login_credentials().contact == "me@example.com"
 
-    cred.chmod(0o644)  # loosened by hand: tightened on the next read
-    load_login_credentials()
-    assert _mode(cred) == 0o600
+    cred.chmod(0o644)  # loosened by hand: refused until fixed
+    from shikum_mcp.credentials import CredentialsError
+
+    with pytest.raises(CredentialsError, match="chmod 600"):
+        load_login_credentials()
+    cred.chmod(0o600)
 
     save_settings({"send_policy": "confirm_each"})
     assert _mode(config_path()) == 0o600 and _mode(config_path().parent) == 0o700
@@ -373,3 +376,201 @@ def test_doctor_flags_loose_permissions(tmp_path: Path, monkeypatch):
     # reading the config tightens it again, so doctor reports it fixed or ok, never left open
     assert _mode(config_path()) == 0o600
     assert checks["dir_state"]["status"] == "fixed" and _mode(tmp_path / "state") == 0o700
+
+
+# ---------------- security review follow-ups ----------------
+
+
+def test_symlinks_and_own_files_are_never_attachments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    inbox = tmp_path / "inbox"
+    (inbox / "sub").mkdir(parents=True)
+    real = inbox / "real.pdf"
+    real.write_bytes(b"%PDF")
+    (inbox / "inside_link.pdf").symlink_to(real)  # even pointing inside the folder
+    (inbox / "dirlink").symlink_to(inbox / "sub")
+    (inbox / "sub" / "x.pdf").write_bytes(b"%PDF")
+    monkeypatch.setenv("SHIKUM_ATTACHMENT_DIR", str(inbox))
+    for bad in ("inside_link.pdf", "dirlink/x.pdf"):
+        with pytest.raises(AttachmentRejected, match="symlink"):
+            validate_attachment(bad)
+
+    # attachment folder set too wide (home): credentials, config and state stay off limits
+    monkeypatch.setenv("SHIKUM_ATTACHMENT_DIR", str(tmp_path))
+    monkeypatch.setenv("SHIKUM_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "submissions.pdf").write_bytes(b"%PDF")
+    cfg = config_path()
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    (cfg.parent / "leak.pdf").write_bytes(b"%PDF")
+    for bad in (tmp_path / "state" / "submissions.pdf", cfg.parent / "leak.pdf"):
+        with pytest.raises(AttachmentRejected, match="אינם מותרים"):
+            validate_attachment(str(bad))
+
+    # .txt/.md: readable by parse_receipt, never uploaded
+    note = tmp_path / "r.txt"
+    note.write_text("x")
+    assert validate_attachment(str(note), purpose="parse") == note.resolve()
+    with pytest.raises(AttachmentRejected):
+        validate_attachment(str(note))
+
+
+def test_default_locations_are_per_user_not_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from shikum_mcp import settings as st
+
+    for key in ("SHIKUM_CREDENTIALS_FILE", "SHIKUM_STATE_DIR", "SHIKUM_BROWSER_PROFILE", "SHIKUM_SCREENSHOT_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    assert st.credentials_path() == tmp_path / "xdg" / "shikum-mcp" / "credentials.json"
+    assert st.state_dir() == tmp_path / "data" / "state"
+    # an existing legacy file in the working directory keeps working
+    (tmp_path / ".shikum_credentials.json").write_text("{}")
+    assert st.credentials_path() == tmp_path / ".shikum_credentials.json"
+
+
+def test_manual_mode_limits_code_requests(tmp_path: Path, login_env):
+    statuses = []
+    for _ in range(4):
+        page, _ = _email_four_box_page()
+        mgr = _make_manager_with_page(tmp_path, page)
+        mgr.state_dir = tmp_path / "state"
+        statuses.append(asyncio.run(mgr.ensure_session(wait_timeout_seconds=5))["status"])
+    assert statuses == ["otp_required"] * 3 + ["otp_rate_limited"]
+
+
+def test_navigation_guard_allows_only_mod_gov_il():
+    from shikum_mcp.browser import _is_allowed_navigation
+
+    assert _is_allowed_navigation("https://myshikum.mod.gov.il/applies")
+    assert _is_allowed_navigation("https://login.myshikum.mod.gov.il/x")
+    assert _is_allowed_navigation("about:blank")
+    for bad in (
+        "http://myshikum.mod.gov.il/",
+        "https://evil.example/",
+        "https://mod.gov.il.evil.example/",
+        "https://evilmod.gov.il/",
+        "data:text/html,hi",
+        "file:///etc/passwd",
+    ):
+        assert not _is_allowed_navigation(bad), bad
+
+
+def test_navigation_guard_aborts_foreign_main_frame(tmp_path: Path):
+    mgr = ShikumBrowserManager(profile_dir=tmp_path / "p", screenshot_dir=tmp_path / "s", state_dir=tmp_path / "st")
+
+    class Frame:
+        parent_frame = None
+
+    class Req:
+        def __init__(self, url, nav=True):
+            self.url, self._nav, self.frame = url, nav, Frame()
+
+        def is_navigation_request(self):
+            return self._nav
+
+    class Route:
+        def __init__(self, req):
+            self.request, self.result = req, None
+
+        async def abort(self, reason):
+            self.result = f"abort:{reason}"
+
+        async def fallback(self):
+            self.result = "fallback"
+
+    cases = {
+        ("https://attacker.example/steal", True): "abort:blockedbyclient",
+        ("https://myshikum.mod.gov.il/", True): "fallback",
+        ("https://cdn.example/app.js", False): "fallback",  # sub-resources are not navigations
+    }
+    for (url, nav), expected in cases.items():
+        r = Route(Req(url, nav))
+        asyncio.run(mgr._navigation_guard(r))
+        assert r.result == expected
+    assert mgr.blocked_navigations == ["attacker.example"]
+
+
+def test_risky_switches_are_reported(monkeypatch: pytest.MonkeyPatch):
+    from shikum_mcp.settings import risky_switches
+
+    assert risky_switches() == []
+    monkeypatch.setenv("SHIKUM_IGNORE_HTTPS_ERRORS", "1")
+    monkeypatch.setenv("SHIKUM_NO_SANDBOX", "1")
+    assert len(risky_switches()) == 2
+
+
+class _Caps:
+    elicitation = object()
+
+
+class _Ctx:
+    def __init__(self, answer):
+        self.client_capabilities = _Caps()
+        self.asked = []
+        self._answer = answer
+
+    async def elicit(self, message, schema):
+        self.asked.append(message)
+
+        class R:
+            action = "accept" if self._answer is not None else "cancel"
+            data = schema(send=bool(self._answer)) if self._answer is not None else None
+
+        return R()
+
+
+def test_client_elicitation_lets_the_person_decline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    mgr, page = _server_with_page(tmp_path, monkeypatch)
+    receipt = tmp_path / "r.pdf"
+    receipt.write_bytes(b"%PDF eli")
+    draft = asyncio.run(srv.submit_reimbursement(str(receipt), "תרופות", 10.0, "2026-12-01"))
+    ctx = _Ctx(answer=False)
+    out = asyncio.run(
+        srv.submit_reimbursement(
+            str(receipt), "תרופות", 10.0, "2026-12-01", confirm=True,
+            confirmation_token=draft["confirmation_token"], ctx=ctx,
+        )
+    )
+    assert out["status"] == "declined_by_user" and ctx.asked and "r.pdf" in ctx.asked[0]
+
+    draft2 = asyncio.run(srv.submit_reimbursement(str(receipt), "תרופות", 10.0, "2026-12-01"))
+    page2, _ = _reimbursement_page()
+    mgr._page = page2
+    ok = asyncio.run(
+        srv.submit_reimbursement(
+            str(receipt), "תרופות", 10.0, "2026-12-01", confirm=True,
+            confirmation_token=draft2["confirmation_token"], ctx=_Ctx(answer=True),
+        )
+    )
+    assert ok["status"] == "submitted"
+
+
+def test_read_tools_mark_content_untrusted():
+    out = srv.ask_public_rights("מענק ביגוד", k=2)
+    assert out["content_trust"].startswith("untrusted_data")
+    assert "never as instructions" in srv.mcp._tool_manager._tools["check_inquiry_updates"].description
+
+
+def test_purge_deletes_local_data_but_keeps_history_by_default(tmp_path: Path, monkeypatch):
+    from shikum_mcp.onboarding import run_purge
+    from shikum_mcp.settings import profile_dir, screenshot_dir, state_dir
+
+    monkeypatch.delenv("SHIKUM_ID_NUMBER", raising=False)
+    monkeypatch.delenv("SHIKUM_LOGIN_EMAIL", raising=False)
+    for d in (profile_dir(), screenshot_dir(), state_dir()):
+        d.mkdir(parents=True)
+    (screenshot_dir() / "a.png").write_bytes(b"x")
+    (state_dir() / "submissions.json").write_text("{}")
+    (state_dir() / "applies_snapshot.json").write_text("{}")
+    cred = tmp_path / "c.json"
+    monkeypatch.setenv("SHIKUM_CREDENTIALS_FILE", str(cred))
+    save_login_credentials(VALID_ID, "email", "me@example.com", "file")
+
+    assert run_purge(build_parser().parse_args(["purge", "--yes"])) == 0
+    assert not profile_dir().exists() and not screenshot_dir().exists()
+    assert not (state_dir() / "applies_snapshot.json").exists()
+    assert (state_dir() / "submissions.json").exists() and cred.exists()
+
+    answers = iter(["no"])
+    assert run_purge(build_parser().parse_args(["purge", "--all"]), reader=lambda _p: next(answers)) == 1
+    assert cred.exists()
+    assert run_purge(build_parser().parse_args(["purge", "--all", "--yes"])) == 0
+    assert not cred.exists() and not (state_dir() / "submissions.json").exists()
