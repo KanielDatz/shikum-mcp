@@ -74,6 +74,121 @@ class PortalSelectors:
         "text=הזדהות לאומית",
     )
 
+    # ---- Unattended login on login.myshikum.mod.gov.il (Azure AD B2C) ----
+    # Used ONLY on the login host, with credentials read from the local machine.
+    login_otp_method_button: tuple[str, ...] = (
+        "button:has-text('התחברות עם קוד חד פעמי')",
+        "a:has-text('התחברות עם קוד חד פעמי')",
+        "[role='tab']:has-text('קוד חד פעמי')",
+    )
+    login_id_input: tuple[str, ...] = (
+        "input[placeholder='תעודת זהות (חובה)']",
+        "input[placeholder*='תעודת זהות']",
+        "input[aria-label*='תעודת זהות']",
+        "input[name*='identity' i]",
+        "input[id*='identity' i]",
+        "input[id*='userId' i]",
+        "input[name*='tz' i]",
+    )
+    login_method_phone_option: tuple[str, ...] = (
+        "label:has-text('טלפון נייד')",
+        "[role='radio']:has-text('טלפון')",
+        "[role='tab']:has-text('טלפון')",
+        "label:has-text('SMS')",
+        "label:has-text('טלפון')",
+    )
+    login_method_email_option: tuple[str, ...] = (
+        "label:has-text('דואר אלקטרוני')",
+        "[role='radio']:has-text('דוא')",
+        "[role='tab']:has-text('דוא')",
+        "label:has-text('דוא\"ל')",
+        "label:has-text('מייל')",
+    )
+    login_phone_input: tuple[str, ...] = (
+        "input[type='tel']",
+        "input[placeholder*='טלפון']",
+        "input[placeholder*='נייד']",
+        "input[aria-label*='טלפון']",
+        "input[name*='phone' i]",
+        "input[id*='phone' i]",
+        "input[name*='mobile' i]",
+    )
+    login_email_input: tuple[str, ...] = (
+        "input[type='email']",
+        "input[placeholder*='דוא']",
+        "input[placeholder*='מייל']",
+        "input[aria-label*='דוא']",
+        "input[name*='email' i]",
+        "input[id*='email' i]",
+    )
+    login_send_code_button: tuple[str, ...] = (
+        "button:has-text('שליחת קוד')",
+        "button:has-text('שלח קוד')",
+        "button:has-text('קבלת קוד')",
+        "button#sendCode",
+        "button#next",
+        "button#continue",
+        "button:has-text('המשך')",
+        "button:has-text('כניסה')",
+        "button:has-text('התחברות')",
+        "button[type='submit']",
+    )
+    login_otp_input: tuple[str, ...] = (
+        "input[autocomplete='one-time-code']",
+        "input[name*='otp' i]",
+        "input[id*='otp' i]",
+        "input[id*='verificationCode' i]",
+        "input[name*='code' i]",
+        "input[placeholder*='קוד']",
+        "input[aria-label*='קוד']",
+    )
+    login_verify_button: tuple[str, ...] = (
+        "button#verifyCode",
+        "button:has-text('אימות')",
+        "button:has-text('אישור')",
+        "button:has-text('כניסה')",
+        "button:has-text('התחברות')",
+        "button#next",
+        "button#continue",
+        "button:has-text('המשך')",
+        "button[type='submit']",
+    )
+    login_error_indicators: tuple[str, ...] = (
+        "[role='alert']",
+        ".error.itemLevel",
+        ".error.pageLevel",
+        "#error",
+        ".Mui-error",
+    )
+
+    # ---- Final submission (used ONLY by the submit_* tools) ----
+    final_submit_button: tuple[str, ...] = (
+        "button[aria-label='שליחת הבקשה']",
+        "button:has-text('שליחת הבקשה')",
+        "button:has-text('שליחת הפנייה')",
+        "button:has-text('אישור ושליחה')",
+    )
+    wizard_next_button: tuple[str, ...] = (
+        "button:has-text('המשך')",
+        "button:has-text('הבא')",
+    )
+    submit_success_indicators: tuple[str, ...] = (
+        "text=הבקשה נשלחה",
+        "text=בקשתך נשלחה",
+        "text=בקשתך התקבלה",
+        "text=הפנייה נשלחה",
+        "text=פנייתך התקבלה",
+        "text=נשלחה בהצלחה",
+        "text=התקבלה בהצלחה",
+        "text=מספר פנייה",
+        "text=מספר הבקשה",
+    )
+    form_error_indicators: tuple[str, ...] = (
+        ".Mui-error",
+        "[role='alert']",
+        "p.MuiFormHelperText-root.Mui-error",
+    )
+
     # Shared universalRequest / generic reimbursement note & attachment chips
     request_note: tuple[str, ...] = (
         "#request-note",
@@ -184,7 +299,8 @@ class PortalSelectors:
         "[data-testid*='apply']",
     )
 
-    # HARD SAFETY DENYLIST #1: Final submission buttons MUST NEVER be clicked automatically.
+    # SAFETY DENYLIST #1: Submission buttons are never clicked by draft/fill helpers.
+    # Only the explicit submit_* tools click `final_submit_button`.
     submit_button_denylist: tuple[str, ...] = field(
         default=(
             "button[aria-label='שליחת הבקשה']",
@@ -199,7 +315,8 @@ class PortalSelectors:
         )
     )
 
-    # HARD SAFETY DENYLIST #2: Government ID number / OTP fields MUST NEVER be auto-filled.
+    # SAFETY DENYLIST #2: ID number / OTP fields are never filled by portal form helpers.
+    # The account holder's own ID is entered ONLY by the login flow, ONLY on the login host.
     id_number_field_denylist: tuple[str, ...] = field(
         default=(
             "input[placeholder*='תעודת זהות']",

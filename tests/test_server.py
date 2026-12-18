@@ -28,6 +28,10 @@ def test_mcp_exposes_all_required_and_recon_tools():
         "search_public_rights",
         "list_public_rights_categories",
         "check_portal_selectors",
+        "submit_login_otp",
+        "submit_reimbursement",
+        "submit_quick_medical_equipment_refund",
+        "submit_inquiry",
     }
     assert expected.issubset(tool_names)
 

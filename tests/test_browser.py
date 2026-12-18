@@ -113,6 +113,10 @@ class FakeLocator:
         self._el.presses.append(key)
         self._page.actions.append(("press", self._selector, key))
 
+    async def inner_text(self) -> str:
+        assert self._el is not None
+        return self._el.text
+
     async def set_input_files(self, files: str | list[str]) -> None:
         assert self._el is not None
         self._el.files = files
@@ -657,7 +661,7 @@ def test_diagnose_selectors_is_strictly_read_only_and_detects_b2c_login_host(tmp
         asyncio.run(mgr.diagnose_selectors(url="https://evil.example.com"))
 
 
-def test_ensure_context_enforces_headless_false(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_ensure_context_visible_by_default_and_headless_opt_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     captured_kwargs: dict[str, Any] = {}
 
     class _FakeContext:
@@ -690,8 +694,14 @@ def test_ensure_context_enforces_headless_false(tmp_path: Path, monkeypatch: pyt
         profile_dir=tmp_path / "prof",
         screenshot_dir=tmp_path / "shots",
     )
+    monkeypatch.delenv("SHIKUM_HEADLESS", raising=False)
     asyncio.run(mgr._ensure_context())
 
     assert captured_kwargs["headless"] is False
     assert captured_kwargs["user_data_dir"] == str(tmp_path / "prof")
     assert captured_kwargs["locale"] == "he-IL"
+
+    monkeypatch.setenv("SHIKUM_HEADLESS", "1")
+    mgr2 = ShikumBrowserManager(profile_dir=tmp_path / "prof2", screenshot_dir=tmp_path / "shots")
+    asyncio.run(mgr2._ensure_context())
+    assert captured_kwargs["headless"] is True
