@@ -281,7 +281,12 @@ def test_submit_tools_need_confirm(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     page2, _ = _reimbursement_page()
     mgr._page = page2
-    sent = asyncio.run(srv.submit_reimbursement(str(receipt), "תרופות", 10.0, "2026-12-01", confirm=True))
+    sent = asyncio.run(
+        srv.submit_reimbursement(
+            str(receipt), "תרופות", 10.0, "2026-12-01", confirm=True,
+            confirmation_token=first["confirmation_token"],
+        )
+    )
     assert sent["status"] == "submitted"
     assert len(page2.submit_clicks) == 1
 

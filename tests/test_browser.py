@@ -519,8 +519,13 @@ def test_quick_medical_equipment_refund_uploads_invoice_and_stops(tmp_path: Path
     # Rejects unsupported extensions
     bad = tmp_path / "script.exe"
     bad.write_bytes(b"MZ")
+    rejected = asyncio.run(mgr.prepare_quick_medical_equipment_refund(str(bad)))
+    assert rejected.status == "attachment_rejected" and rejected.submitted is False
+    # .txt passes the general check but the portal wizard still refuses it
+    txt = tmp_path / "notes.txt"
+    txt.write_text("x")
     with pytest.raises(ValueError, match="Unsupported file extension"):
-        asyncio.run(mgr.prepare_quick_medical_equipment_refund(str(bad)))
+        asyncio.run(mgr.prepare_quick_medical_equipment_refund(str(txt)))
 
 
 def test_prepare_add_child_draft_leaves_id_number_empty_and_never_submits(tmp_path: Path):
