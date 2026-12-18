@@ -33,8 +33,9 @@ mcp = _MCPServer(
         "configuration and requests a one-time code; when it returns status 'otp_required', ask "
         "the account holder for the code and pass it to submit_login_otp. Never ask for or repeat "
         "the ID number in chat. SENDING: submit_reimbursement, submit_quick_medical_equipment_refund "
-        "and submit_inquiry actually send the request and return the portal's request number; "
-        "prepare_* tools only fill a draft. Identical receipts are not sent twice unless "
+        "and submit_inquiry first fill the form and return a screenshot (status "
+        "'awaiting_confirmation'); show it to the account holder and only after they approve call "
+        "the same tool again with confirm=True to send. prepare_* tools only fill a draft. Identical receipts are not sent twice unless "
         "allow_duplicate=True. Never fill a spouse's or child's ID number. "
         "Never ask for medical diagnoses or sensitive PHI."
     ),
@@ -121,6 +122,18 @@ async def prepare_reimbursement_draft(
     return draft.to_dict()
 
 
+def _confirmation_gate(result: dict[str, Any], confirm: bool) -> dict[str, Any]:
+    """Mark an unconfirmed fill as waiting for the account holder's go-ahead."""
+    if not confirm and result.get("status") == "draft_ready_awaiting_manual_submit":
+        result["status"] = "awaiting_confirmation"
+        result["message"] = (
+            "הטופס מולא ולא נשלח. הצג לבעל החשבון את צילום המסך והפרטים, ואם אישר "
+            "קרא שוב לאותו כלי עם אותם פרמטרים ו-confirm=True."
+        )
+        result["manual_steps_required"] = ["אישור בעל החשבון, ואז קריאה חוזרת עם confirm=True."]
+    return result
+
+
 @mcp.tool()
 async def submit_reimbursement(
     file_path: str,
@@ -131,8 +144,14 @@ async def submit_reimbursement(
     subcategory: str = "",
     attachment_type: str = "חשבונית מס / קבלה",
     allow_duplicate: bool = False,
+    confirm: bool = False,
 ) -> dict[str, Any]:
-    """Fill AND SEND a reimbursement request on myshikum.mod.gov.il/reimbursements.
+    """Fill a reimbursement request on myshikum.mod.gov.il/reimbursements; send it only with confirm=True.
+
+    Two steps, because a sent request cannot be undone:
+    1. Call with confirm=False (default): fills the form, returns status
+       'awaiting_confirmation' and a screenshot. Show it to the account holder.
+    2. After they say to send, call again with the same arguments and confirm=True.
 
     Pass both category (e.g. 'תרופות, ציוד וטיפול רפואי') and subcategory
     (e.g. 'ציוד ואביזרי עזר'): the form opens only after the subtopic is chosen.
@@ -153,25 +172,28 @@ async def submit_reimbursement(
         notes=notes,
         subcategory=subcategory,
         attachment_type=attachment_type,
-        submit=True,
+        submit=confirm,
         allow_duplicate=allow_duplicate,
     )
-    return result.to_dict()
+    return _confirmation_gate(result.to_dict(), confirm)
 
 
 @mcp.tool()
 async def submit_quick_medical_equipment_refund(
-    file_path: str, allow_duplicate: bool = False
+    file_path: str, allow_duplicate: bool = False, confirm: bool = False
 ) -> dict[str, Any]:
-    """Upload AND SEND a single medical-equipment invoice via the /refunds/medical-equipment wizard.
+    """Upload a medical-equipment invoice via /refunds/medical-equipment; send only with confirm=True.
+
+    First call without confirm returns 'awaiting_confirmation' with a screenshot; call again with
+    confirm=True after the account holder approves.
 
     Uploads the invoice, lets the portal OCR it, steps through 'המשך', clicks the final send
     button and returns the confirmation. Duplicate receipts are skipped unless allow_duplicate=True.
     """
     result = await _get_browser().prepare_quick_medical_equipment_refund(
-        file_path=file_path, submit=True, allow_duplicate=allow_duplicate
+        file_path=file_path, submit=confirm, allow_duplicate=allow_duplicate
     )
-    return result.to_dict()
+    return _confirmation_gate(result.to_dict(), confirm)
 
 
 @mcp.tool()
@@ -182,8 +204,12 @@ async def submit_inquiry(
     attachment_paths: list[str] | None = None,
     subcategory: str = "",
     attachment_type: str = "אחר",
+    confirm: bool = False,
 ) -> dict[str, Any]:
-    """Fill AND SEND an inquiry on myshikum.mod.gov.il/universalRequest/3.
+    """Fill an inquiry on myshikum.mod.gov.il/universalRequest/3; send only with confirm=True.
+
+    First call without confirm returns 'awaiting_confirmation' with a screenshot; call again with
+    confirm=True after the account holder approves.
 
     Returns status 'submitted' with request_number when the portal confirms.
     """
@@ -194,9 +220,9 @@ async def submit_inquiry(
         attachment_paths=attachment_paths or [],
         subcategory=subcategory,
         attachment_type=attachment_type,
-        submit=True,
+        submit=confirm,
     )
-    return result.to_dict()
+    return _confirmation_gate(result.to_dict(), confirm)
 
 
 @mcp.tool()
