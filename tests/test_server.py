@@ -32,6 +32,8 @@ def test_mcp_exposes_all_required_and_recon_tools():
         "submit_reimbursement",
         "submit_quick_medical_equipment_refund",
         "submit_inquiry",
+        "get_public_page",
+        "list_public_pages",
     }
     assert expected.issubset(tool_names)
 
@@ -44,8 +46,9 @@ def test_search_public_rights_tool_includes_disclaimer(tmp_path: Path, monkeypat
     out = search_public_rights("דיור שכר דירה")
     assert out["disclaimer"] == DISCLAIMER_HE
     assert out["count"] >= 1
-    assert isinstance(out["available_categories"], list)
-    assert len(out["available_categories"]) >= 10
+    assert isinstance(out["site_results"], list)
+    assert isinstance(out["results"], list) and out["results"]
+    assert "pages" in out["corpus"]
 
 
 def test_list_public_rights_categories_tool(tmp_path: Path, monkeypatch):

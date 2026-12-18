@@ -1,13 +1,16 @@
-"""Local SQLite FTS5 public rights knowledge base (Phase B, Zero-PHI).
+"""Local SQLite FTS5 public rights knowledge base (Zero-PHI).
 
-Stores only general public eligibility guides from shikum.mod.gov.il so users
-can query eligibility rules, required documents, and official links locally
-without ever exposing medical diagnoses or personal health information.
+Two sources, both public:
+1. A curated baseline of eligibility summaries (`SEED_PUBLIC_RIGHTS`).
+2. The full public shikum.mod.gov.il site, crawled by `site_crawler` into the bundled
+   `data/site_corpus.jsonl.gz` and indexed per page section, so answers can quote the
+   exact paragraph and link back to the official page.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -17,6 +20,8 @@ from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+
+from shikum_mcp.site_crawler import DEFAULT_CORPUS_PATH, SitePage, load_corpus
 
 
 @dataclass(frozen=True)
@@ -367,13 +372,237 @@ def default_db_path() -> Path:
     return (Path.cwd() / "data" / "public_rights.db").resolve()
 
 
+_HEB_PREFIXES = "בהוכלמש"
+
+
+def _query_tokens(query: str) -> list[str]:
+    clean_q = re.sub(r"[^\w\u0590-\u05FF\s]", " ", query).strip()
+    return [t for t in clean_q.split() if len(t) >= 2]
+
+
+def _fts_expression(tokens: list[str]) -> str:
+    """OR of prefix terms, adding the form without a Hebrew one-letter prefix (להבראה -> הבראה)."""
+    terms: list[str] = []
+    for t in tokens:
+        terms.append(f'"{t}"*')
+        if len(t) >= 4 and t[0] in _HEB_PREFIXES:
+            terms.append(f'"{t[1:]}"*')
+    return " OR ".join(dict.fromkeys(terms))
+
+
 class RightsKnowledgeBase:
     """Local SQLite FTS5 store for public Shikum eligibility information."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(self, db_path: Path | None = None, corpus_path: Path | None = None) -> None:
         self.db_path = db_path or default_db_path()
+        self.corpus_path = corpus_path or DEFAULT_CORPUS_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+        self._init_site_index()
+
+    # ---------------- full-site corpus ----------------
+
+    def _corpus_signature(self) -> str:
+        if not self.corpus_path.exists():
+            return ""
+        h = hashlib.sha256()
+        h.update(self.corpus_path.read_bytes())
+        return h.hexdigest()
+
+    def _init_site_index(self) -> None:
+        with self._connect() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS kb_meta (key TEXT PRIMARY KEY, value TEXT)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS site_pages (
+                    id INTEGER PRIMARY KEY,
+                    url TEXT UNIQUE NOT NULL,
+                    path TEXT NOT NULL,
+                    section TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    lastmod TEXT NOT NULL,
+                    crawled_at TEXT NOT NULL,
+                    links_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS site_sections (
+                    id INTEGER PRIMARY KEY,
+                    page_id INTEGER NOT NULL,
+                    ord INTEGER NOT NULL,
+                    heading TEXT NOT NULL,
+                    text TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS site_fts USING fts5(
+                    title, heading, text, category,
+                    section_id UNINDEXED,
+                    tokenize='unicode61'
+                )
+                """
+            )
+            sig = self._corpus_signature()
+            row = conn.execute("SELECT value FROM kb_meta WHERE key='corpus_signature'").fetchone()
+            if row is not None and row[0] == sig:
+                return
+            pages = load_corpus(self.corpus_path) if sig else []
+            self._load_site_pages(conn, pages)
+            conn.execute(
+                "INSERT INTO kb_meta(key, value) VALUES('corpus_signature', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (sig,),
+            )
+
+    @staticmethod
+    def _load_site_pages(conn: sqlite3.Connection, pages: list[SitePage]) -> None:
+        conn.execute("DELETE FROM site_fts")
+        conn.execute("DELETE FROM site_sections")
+        conn.execute("DELETE FROM site_pages")
+        seen: set[str] = set()
+        for p in pages:
+            if p.url in seen:
+                continue
+            seen.add(p.url)
+            cur = conn.execute(
+                """
+                INSERT INTO site_pages(url, path, section, category, title, description, lastmod, crawled_at, links_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    p.url, p.path, p.section, p.category, p.title, p.description,
+                    p.lastmod, p.crawled_at, json.dumps(p.links, ensure_ascii=False),
+                ),
+            )
+            page_id = cur.lastrowid
+            for i, sec in enumerate(p.sections):
+                scur = conn.execute(
+                    "INSERT INTO site_sections(page_id, ord, heading, text) VALUES (?, ?, ?, ?)",
+                    (page_id, i, sec.heading, sec.text),
+                )
+                conn.execute(
+                    "INSERT INTO site_fts(title, heading, text, category, section_id) VALUES (?, ?, ?, ?, ?)",
+                    (p.title, sec.heading, sec.text, p.category, scur.lastrowid),
+                )
+
+    def site_stats(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            pages = conn.execute("SELECT COUNT(*) FROM site_pages").fetchone()[0]
+            sections = conn.execute("SELECT COUNT(*) FROM site_sections").fetchone()[0]
+            crawled = conn.execute("SELECT MAX(crawled_at) FROM site_pages").fetchone()[0]
+            by_cat = {
+                str(r[0]): int(r[1])
+                for r in conn.execute(
+                    "SELECT category, COUNT(*) FROM site_pages GROUP BY category ORDER BY category"
+                ).fetchall()
+            }
+        return {"pages": pages, "sections": sections, "crawled_at": crawled, "pages_by_category": by_cat}
+
+    def search_site(
+        self, query: str, category: str | None = None, limit: int = 8
+    ) -> list[dict[str, Any]]:
+        """Search the crawled site per section; returns snippet + official URL."""
+        tokens = _query_tokens(query)
+        if not tokens:
+            return []
+        sql = """
+            SELECT p.title, p.url, p.category, p.lastmod, p.crawled_at,
+                   s.heading, s.text,
+                   snippet(site_fts, 2, '«', '»', ' … ', 40) AS snippet,
+                   bm25(site_fts, 6.0, 4.0, 1.0, 1.0)
+                     -- bm25 is negative: scaling toward 0 ranks news/groups/hotels lower
+                     * CASE WHEN p.section IN ('updates', 'groups', 'hotels') THEN 0.6 ELSE 1.0 END
+                     -- numeric root pages (/1433) repeat the /rights guides: prefer the guide
+                     * CASE WHEN p.section GLOB '[0-9]*' THEN 0.9 ELSE 1.0 END AS rank
+            FROM site_fts
+            JOIN site_sections s ON s.id = site_fts.section_id
+            JOIN site_pages p ON p.id = s.page_id
+            WHERE site_fts MATCH ?
+        """
+        params: list[Any] = [_fts_expression(tokens)]
+        if category:
+            sql += " AND (p.category LIKE ? OR p.section = ?)"
+            params += [f"%{category}%", category]
+        sql += " ORDER BY rank LIMIT ?"
+        params.append(limit * 6)
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        out: list[dict[str, Any]] = []
+        per_page: dict[str, int] = {}
+        seen_text: set[str] = set()
+        for r in rows:
+            # The site repeats identical sections across pages: show each paragraph once
+            key = re.sub(r"\s+", " ", r["text"])[:400]
+            if key in seen_text:
+                continue
+            seen_text.add(key)
+            # At most 2 sections per page so one long page does not crowd out the rest
+            if per_page.get(r["url"], 0) >= 2:
+                continue
+            per_page[r["url"]] = per_page.get(r["url"], 0) + 1
+            text = r["text"]
+            out.append(
+                {
+                    "page_title": r["title"],
+                    "section": r["heading"],
+                    "snippet": r["snippet"],
+                    "text": text if len(text) <= 1500 else text[:1500] + " …",
+                    "official_url": r["url"],
+                    "category": r["category"],
+                    "page_updated": r["lastmod"],
+                    "crawled_at": r["crawled_at"],
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+    def get_page(self, ref: str) -> dict[str, Any] | None:
+        """Full page by URL, path, or (partial) title."""
+        ref = ref.strip()
+        with self._connect() as conn:
+            row = None
+            if ref.startswith("http"):
+                row = conn.execute("SELECT * FROM site_pages WHERE url = ?", (ref,)).fetchone()
+            if row is None and ref.startswith("/"):
+                row = conn.execute("SELECT * FROM site_pages WHERE path = ?", (ref.rstrip("/") or "/",)).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT * FROM site_pages WHERE title = ? OR title LIKE ? ORDER BY length(title) LIMIT 1",
+                    (ref, f"%{ref}%"),
+                ).fetchone()
+            if row is None:
+                return None
+            sections = conn.execute(
+                "SELECT heading, text FROM site_sections WHERE page_id = ? ORDER BY ord", (row["id"],)
+            ).fetchall()
+        return {
+            "title": row["title"],
+            "official_url": row["url"],
+            "category": row["category"],
+            "description": row["description"],
+            "page_updated": row["lastmod"],
+            "crawled_at": row["crawled_at"],
+            "sections": [{"heading": s["heading"], "text": s["text"]} for s in sections],
+            "external_links": json.loads(row["links_json"]),
+        }
+
+    def list_pages(self, category: str | None = None, limit: int = 200) -> list[dict[str, str]]:
+        sql = "SELECT title, url, category, description FROM site_pages"
+        params: list[Any] = []
+        if category:
+            sql += " WHERE category LIKE ? OR section = ? OR path LIKE ?"
+            params += [f"%{category}%", category, f"/{category}%"]
+        sql += " ORDER BY path LIMIT ?"
+        params.append(limit)
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path))

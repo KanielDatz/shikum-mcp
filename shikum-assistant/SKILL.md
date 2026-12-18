@@ -5,7 +5,9 @@ description: >
   Department portals (shikum.mod.gov.il & myshikum.mod.gov.il). Use when the user wants
   to parse a receipt and send a reimbursement request, send an inquiry in the
   personal portal, log in with a one-time code, track inquiry status updates, check daycare child-registration prerequisites,
-  route to official GovForms, or check general public eligibility criteria without exposing PHI.
+  route to official GovForms, or asks anything about rights, eligibility, amounts, grants or
+  procedures of the Rehabilitation Department (the whole public shikum.mod.gov.il site is indexed
+  locally, including rights guides by injury type).
 ---
 
 # Shikum Assistant (עוזר קהילתי לאגף השיקום)
@@ -23,7 +25,7 @@ description: >
 3. **הגנה על פרטיות ומידע רפואי (Zero-PHI):**
    - אל תבקש מהמשתמש אבחנות רפואיות, סיכומי מחלה או פירוט פציעה.
    - כל קבלה או טקסט עוברים מיסוך (Redaction) מקומי לפני החזרה למודל.
-   - במיצוי זכויות, עבוד אך ורק לפי שאלות רוחב לא-מזהות ומידע פומבי מאתר `shikum.mod.gov.il`.
+   - אם בעל החשבון מציין בעצמו סוג פגיעה כללי (למשל קטיעת רגל), השתמש בו רק כדי לבחור את מדריך הזכויות המתאים. אל תבקש פרטים נוספים ואל תשמור אותו.
 4. **הפרדת טפסי GovForms ומערכות חיצוניות:**
    - פעולות רבות (רכב רפואי, שכר דירה, התאמת דירה, תגמול מחייה, מלווה, ועדות רפואיות) נמצאות בטפסי `govforms.gov.il`, זימון תורים ב-`myvisit.com`, והכרה ב-`recognition.mod.gov.il`.
    - הפעל `lookup_portal_action` כדי לזהות אם הפעולה שייכת ל-`myshikum.mod.gov.il` או לטופס חיצוני, והצג קישור ישיר כשהיא חיצונית.
@@ -51,9 +53,16 @@ description: >
 1. ודא סשן פעיל (`ensure_shikum_session()`).
 2. הפעל `check_inquiry_updates()` — כלי קריאה בלבד המאתר שינויי סטטוס (כגון מעבר מ-"בהמתנה לטיפול" ל-"התקבל מענה מהגורם המקצועי") ללא שום פעולת כתיבה או שליחה.
 
-### 4. בדיקת זכויות כללית (Privacy-Safe)
-1. אל תשאל על פרטי הפציעה. שאל רק מה הנושא המבוקש.
-2. חפש במאגר הפומבי המקומי (`search_public_rights` / `list_public_rights_categories`) והחזר תנאי זכאות כלליים, מסמכים נדרשים, וקישור רשמי מאומת ל-`shikum.mod.gov.il` (ולטופס `govforms.gov.il` אם רלוונטי).
+### 4. מידע וזכויות (לבעל החשבון ולסוכן)
+כל האתר הפומבי `shikum.mod.gov.il` (כ-800 עמודים: זכויות, טיפול רפואי, תגמולים, דיור, רכב, לימודים, משפחה, הכרה, עדכונים, בתי הבראה וקבוצות) מאונדקס מקומית לפי פסקאות.
+
+1. **חיפוש:** `search_public_rights(query)` מחזיר ב-`site_results` את הפסקאות הרלוונטיות עם קישור רשמי. ענה מתוך הטקסט, צטט סכומים ותנאים כפי שהם, וצרף את הקישור. אל תמציא זכאות שאינה כתובה.
+2. **עמוד מלא:** `get_public_page("/rights/injury-type/leg-amputee")` או לפי חלק מהכותרת.
+3. **זכויות לפי סוג פגיעה** (`/rights/injury-type/`): `head` (פגיעת ראש), `mental` (פגיעה נפשית), `visual-impairment` (לקות ראייה), `hearing-impairment` (לקות שמיעה), `arm-amputee` (קטיעת יד), `leg-amputee` (קטיעת רגל), `paralysis` (שיתוק), `burns` (כוויות). מצב מיוחד: `/rights/rghts-situation/lone-soldiers` (חיילים בודדים). כשבעל החשבון שואל "מה מגיע לי", הצע את הרשימה ותן לו לבחור, ואל תשאל על פרטי הפציעה.
+4. **סכומים משתנים:** ציין שהמידע נכון ל-`crawled_at`/`page_updated` וקשר לעמוד הרשמי לבדיקת הסכום העדכני.
+5. **מידע יזום:** אחרי שליחת קבלה, אם יש זכות קשורה שבעל החשבון אולי לא מכיר (למשל קבלה על תותבת ← מענק ביגוד שנתי), הוסף שורה אחת עם קישור. לא יותר משורה אחת, ורק כשהחיפוש מצא אותה.
+6. **בלי MCP:** מדריכי הזכויות המלאים נמצאים גם ב-`references/rights/*.md`, ואינדקס כל העמודים ב-`references/site-index.md`.
+7. **רענון המאגר:** `shikum-mcp-crawl-site --skill-references shikum-assistant/references` (מפתחים בלבד).
 
 ---
 
@@ -73,5 +82,7 @@ description: >
 - `list_request_taxonomy`
 - `lookup_portal_action`
 - `search_public_rights`
+- `get_public_page`
+- `list_public_pages`
 - `list_public_rights_categories`
 - `check_portal_selectors`

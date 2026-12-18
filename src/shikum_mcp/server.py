@@ -306,37 +306,69 @@ def lookup_portal_action(query: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def search_public_rights(query: str, category: str | None = None) -> dict[str, Any]:
-    """Search the local SQLite FTS5 knowledge base of public shikum.mod.gov.il rights.
+def search_public_rights(query: str, category: str | None = None, limit: int = 8) -> dict[str, Any]:
+    """Search the public shikum.mod.gov.il knowledge base (whole site, crawled locally).
 
-    Zero-PHI: accepts only general non-identifying eligibility topics (e.g. הבראה,
-    לימודים, דיור, רכב, החזרי הוצאות, מעון/צהרון) and returns public eligibility rules,
-    required documents, and verified official shikum.mod.gov.il links.
+    Use for any question about rights, eligibility, amounts, documents or procedures, e.g.
+    'זכויות קטיעת רגל', 'רכב רפואי', 'מענק ביגוד', 'השתתפות בשכר דירה', 'הבראה'.
+    `site_results` are page sections from the official site with a snippet, the section text
+    and the official URL: quote them and link the URL. `results` are short curated summaries.
+    Amounts change: mention `page_updated` / `crawled_at` and link the page for the current figure.
+    Use get_public_page for the full text of one page.
     """
     kb = _get_rights_kb()
+    site_results = kb.search_site(query=query, category=category, limit=limit)
     results = kb.search(query=query, category=category)
     return {
         "disclaimer": DISCLAIMER_HE,
-        "privacy_notice": "חיפוש זה מתבצע מקומית על מאגר זכויות פומבי בלבד ואינו שומר או שולח מידע רפואי.",
+        "privacy_notice": "חיפוש מקומי במידע פומבי בלבד. אינו שומר או שולח מידע אישי או רפואי.",
         "query": query,
         "category": category,
-        "count": len(results),
-        "available_categories": kb.list_categories(),
+        "count": len(site_results) + len(results),
+        "site_results": site_results,
         "results": results,
+        "corpus": {k: v for k, v in kb.site_stats().items() if k != "pages_by_category"},
     }
 
 
 @mcp.tool()
-def list_public_rights_categories() -> dict[str, Any]:
-    """List all public rights categories available in the local SQLite FTS5 database.
+def get_public_page(page: str) -> dict[str, Any]:
+    """Return the full text of one public shikum.mod.gov.il page, section by section.
 
-    Zero-PHI: returns only public category names and entry counts stored locally.
+    `page` may be a URL (https://shikum.mod.gov.il/rights/injury-type/leg-amputee), a path
+    (/rights/injury-type/leg-amputee) or part of a title ('קטיעת רגל').
+    Injury-type guides live under /rights/injury-type/: head, mental, visual-impairment,
+    arm-amputee, leg-amputee, paralysis, burns, hearing-impairment.
     """
+    found = _get_rights_kb().get_page(page)
+    if found is None:
+        return {"found": False, "page": page, "hint": "נסה search_public_rights או list_public_pages."}
+    found["found"] = True
+    found["disclaimer"] = DISCLAIMER_HE
+    return found
+
+
+@mcp.tool()
+def list_public_pages(category: str | None = None, limit: int = 200) -> dict[str, Any]:
+    """List crawled public pages (title, URL, description), optionally by category or section.
+
+    Sections: rights, medical, rehabilitation, payments, housing, family, transportation, study,
+    recognition, groups, hotels, calculators, contactus, updates, about.
+    """
+    kb = _get_rights_kb()
+    pages = kb.list_pages(category=category, limit=limit)
+    return {"category": category, "count": len(pages), "pages": pages, "disclaimer": DISCLAIMER_HE}
+
+
+@mcp.tool()
+def list_public_rights_categories() -> dict[str, Any]:
+    """List knowledge-base categories: crawled site pages per category plus curated entries."""
     kb = _get_rights_kb()
     counts = kb.category_counts()
     return {
         "disclaimer": DISCLAIMER_HE,
-        "privacy_notice": "קטגוריות זכויות פומביות בלבד מהמאגר המקומי — ללא מידע אישי או רפואי.",
+        "privacy_notice": "קטגוריות של מידע פומבי בלבד — ללא מידע אישי או רפואי.",
+        "site": kb.site_stats(),
         "categories": kb.list_categories(),
         "counts": counts,
         "total_entries": sum(counts.values()),

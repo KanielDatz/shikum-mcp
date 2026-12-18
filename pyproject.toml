@@ -33,9 +33,13 @@ dev = [
 shikum-mcp = "shikum_mcp.server:main"
 shikum-mcp-inspect = "shikum_mcp.selectors:run_inspector_cli"
 shikum-mcp-sync-rights = "shikum_mcp.rights_db:main"
+shikum-mcp-crawl-site = "shikum_mcp.site_crawler:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+shikum_mcp = ["data/*.jsonl.gz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -13,11 +13,11 @@
 3. **שליחה אמיתית עם בלמים:** כלי `submit_*` לוחצים על `"שליחת הבקשה"`, ממתינים לאישור האתר ומחזירים מספר בקשה וצילום מסך. הם לא שולחים כאשר חסר שדה חובה, ולא שולחים שוב קבלה זהה (טביעת SHA-256 ב-`.shikum_state/submissions.json`) אלא עם `allow_duplicate=True`. `SHIKUM_AUTO_SUBMIT=0` מכבה שליחה לחלוטין. כלי `prepare_*` נשארים טיוטה בלבד.
 4. **הגנה על מידע רפואי רגיש (Zero-PHI + Redaction):**
    - שכבת מיסוך מקומית ([`redaction.py`](./src/shikum_mcp/redaction.py)) מסתירה ת"ז, מספרי תיק, טלפונים, כתובות מייל ושמות רופאים לפני החזרת טקסט למודל.
-   - מאגר הזכויות הפומבי (SQLite FTS5) מכיל **21 רשומות פומביות** עם קישורים מאומתים ל-`shikum.mod.gov.il` ללא PHI.
+   - מאגר הזכויות הפומבי (SQLite FTS5) מכיל את **כל האתר הפומבי `shikum.mod.gov.il`** (נאסף מה-sitemap, מאונדקס לפי פסקאות, כולל מדריכי זכויות לפי סוג פגיעה) ועוד 21 סיכומים ידניים. ללא מידע אישי.
 5. **הפרדת טפסי GovForms ומערכות חיצוניות:**
    - פעולות המפנות לטפסי `govforms.gov.il`, `myvisit.com` ו-`recognition.mod.gov.il` מזוהות דרך `lookup_portal_action` ומוצגות כקישורים רשמיים ישירים במקום לנסות למלא אותן כטופסי React.
 
-## כלים (17 MCP Tools)
+## כלים (19 MCP Tools)
 | כלי | מצב | תיאור |
 |---|---|---|
 | `ensure_shikum_session` | התחברות | זיהוי סשן קיים, או מילוי ת"ז + טלפון/דוא"ל מהתצורה המקומית ובקשת קוד חד פעמי (`otp_required`). ללא תצורה: המתנה להתחברות ידנית. |
@@ -34,8 +34,10 @@
 | `check_inquiry_updates` | Read-Only | סריקת `/applies`, מיסוך PII, השוואה ל-`.shikum_state/applies_snapshot.json` ודיווח על פניות חדשות או שינויי סטטוס בלבד. |
 | `list_request_taxonomy` | מקומי (Offline) | חיפוש וצפייה בכל 13 הנושאים ו-~110 תתי-הנושאים של `/universalRequest/3` וקטגוריות ההחזר. |
 | `lookup_portal_action` | מקומי (Offline) | ניתוב פעולה לכתובת המדויקת ב-`myshikum.mod.gov.il` או לזיהוי טופס חיצוני (`govforms.gov.il` / `myvisit.com` / `recognition.mod.gov.il`). |
-| `search_public_rights` | מקומי (Offline) | חיפוש SQLite FTS5 במאגר 21 רשומות הזכויות הפומביות עם קישורים מאומתים ל-`shikum.mod.gov.il`. |
-| `list_public_rights_categories` | מקומי (Offline) | הצגת כל קטגוריות הזכויות הפומביות וספירת רשומות במאגר המקומי. |
+| `search_public_rights` | מקומי (Offline) | חיפוש בכל האתר הפומבי לפי פסקאות: קטע רלוונטי, טקסט מלא של הפסקה וקישור רשמי. |
+| `get_public_page` | מקומי (Offline) | טקסט מלא של עמוד לפי כתובת, נתיב או כותרת (למשל `/rights/injury-type/leg-amputee`). |
+| `list_public_pages` | מקומי (Offline) | רשימת עמודים לפי קטגוריה או מדור. |
+| `list_public_rights_categories` | מקומי (Offline) | סטטיסטיקה של המאגר: עמודים לפי קטגוריה, תאריך איסוף וסיכומים ידניים. |
 | `check_portal_selectors` | Read-Only | דיאגנוסטיקה לקריאה בלבד שבודקת אילו סלקטורים מזוהים בעמוד הפתוח. |
 
 ## התקנה מקומית
@@ -103,6 +105,13 @@ shikum-mcp-inspect --diagnose --url https://myshikum.mod.gov.il/universalRequest
 shikum-mcp-inspect --dump-defaults > selectors.local.json
 export SHIKUM_SELECTORS_FILE="$(pwd)/selectors.local.json"
 ```
+
+## רענון מאגר הזכויות
+המאגר נשמר בחבילה (`src/shikum_mcp/data/site_corpus.jsonl.gz`) ונטען אוטומטית. לרענון מהאתר (פומבי, robots.txt מתיר):
+```bash
+shikum-mcp-crawl-site --skill-references shikum-assistant/references
+```
+הפקודה מעדכנת גם את `shikum-assistant/references/` (אינדקס העמודים ומדריכי הזכויות המלאים), כך שהסקיל אינפורמטיבי גם בלי השרת.
 
 ## הרצת בדיקות
 ```bash
