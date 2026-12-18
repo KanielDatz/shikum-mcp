@@ -6,20 +6,25 @@
 
 ## עקרונות אבטחה ופרטיות (Non-Negotiable)
 1. **Local-First בלבד (`stdio`):** רץ 100% מקומית. אין שרת מרוחק, אין טלמטריה ואין העלאת קבלות לענן.
-2. **אפס שמירת סיסמאות, תעודות זהות או קודי SMS OTP:**
-   - ההתחברות ל-`login.myshikum.mod.gov.il` (ת"ז + קוד חד פעמי ב-SMS) מתבצעת **תמיד ידנית** בחלון Chromium גלוי (`headless=False`) עם פרופיל מקומי (`.browser_profile/`, מוחרג ב-`.gitignore`). הודות ל-`offline_access` של MSAL, הסשן נשמר בפרופיל המקומי בין הרצות.
-   - **כלל ברזל:** שום כלי אינו ממלא אוטומטית מספר תעודת זהות (`תעודת זהות` / `identityNumber`) בשום שדה — כולל לא בהתחברות ולא בטופס הוספת ילד או בן/בת זוג.
-3. **טיוטות בלבד (Draft-Only):** אף כלי אינו לוחץ אוטומטית על `"שליחת הבקשה"`, `"שלח"`, `"אישור"` או `"המשך"`. השרת ממלא את הטיוטה (כולל שמירה על מגבלת 500 תווים של `#request-note`), מצרף קבצים, שומר צילום מסך מקומי לווידוא ועוצר כדי שהמשתמש יאשר וישלח ידנית.
+2. **התחברות אוטומטית מקומית:**
+   - ת"ז וטלפון/דוא"ל של בעל החשבון נקראים רק מהמחשב המקומי (משתני סביבה או `.shikum_credentials.json`, מוחרג ב-`.gitignore`) ומוקלדים **רק** ב-`login.myshikum.mod.gov.il`. הם לעולם לא מוחזרים למודל.
+   - הקוד החד פעמי (SMS / דוא"ל) מועבר בכל התחברות דרך `submit_login_otp`. הודות ל-`offline_access` של MSAL, הסשן נשמר בפרופיל המקומי (`.browser_profile/`) כך שהתחברות נדרשת רק לעיתים.
+   - טפסי הפורטל לעולם לא ממלאים ת"ז של בן/בת זוג או ילד/ה.
+3. **שליחה אמיתית עם בלמים:** כלי `submit_*` לוחצים על `"שליחת הבקשה"`, ממתינים לאישור האתר ומחזירים מספר בקשה וצילום מסך. הם לא שולחים כאשר חסר שדה חובה, ולא שולחים שוב קבלה זהה (טביעת SHA-256 ב-`.shikum_state/submissions.json`) אלא עם `allow_duplicate=True`. `SHIKUM_AUTO_SUBMIT=0` מכבה שליחה לחלוטין. כלי `prepare_*` נשארים טיוטה בלבד.
 4. **הגנה על מידע רפואי רגיש (Zero-PHI + Redaction):**
    - שכבת מיסוך מקומית ([`redaction.py`](./src/shikum_mcp/redaction.py)) מסתירה ת"ז, מספרי תיק, טלפונים, כתובות מייל ושמות רופאים לפני החזרת טקסט למודל.
    - מאגר הזכויות הפומבי (SQLite FTS5) מכיל **21 רשומות פומביות** עם קישורים מאומתים ל-`shikum.mod.gov.il` ללא PHI.
 5. **הפרדת טפסי GovForms ומערכות חיצוניות:**
    - פעולות המפנות לטפסי `govforms.gov.il`, `myvisit.com` ו-`recognition.mod.gov.il` מזוהות דרך `lookup_portal_action` ומוצגות כקישורים רשמיים ישירים במקום לנסות למלא אותן כטופסי React.
 
-## כלים (13 MCP Tools)
+## כלים (17 MCP Tools)
 | כלי | מצב | תיאור |
 |---|---|---|
-| `ensure_shikum_session` | Human-in-the-Loop | פתיחת `myshikum.mod.gov.il` בחלון Chromium גלוי, זיהוי התחברות קיימת או המתנה להזדהות ידנית ב-`login.myshikum.mod.gov.il`. |
+| `ensure_shikum_session` | התחברות | זיהוי סשן קיים, או מילוי ת"ז + טלפון/דוא"ל מהתצורה המקומית ובקשת קוד חד פעמי (`otp_required`). ללא תצורה: המתנה להתחברות ידנית. |
+| `submit_login_otp` | התחברות | הזנת הקוד החד פעמי והשלמת ההתחברות. |
+| `submit_reimbursement` | שליחה | מילוי בקשת החזר, צירוף הקבלה, לחיצה על `שליחת הבקשה` והחזרת מספר הבקשה. |
+| `submit_quick_medical_equipment_refund` | שליחה | העלאת חשבונית לאשף ציוד רפואי, מעבר על שלבי `המשך` ושליחה. |
+| `submit_inquiry` | שליחה | מילוי ושליחת פנייה ב-`/universalRequest/3`. |
 | `parse_receipt` | מקומי (Offline) | קריאה מקומית של קבלה (PDF / תמונה / טקסט), הפרדת מע"מ/סכומי ביניים + מיסוך PII/PHI. |
 | `prepare_reimbursement_draft` | Draft-Only | מילוי טיוטת החזר ב-`/reimbursements`, בחירת נושא/תת-נושא, מילוי `#request-note` (עד 500 תווים), שבב סוג קובץ וצירוף קבלה — עצירה לפני `שליחת הבקשה`. |
 | `prepare_quick_medical_equipment_refund` | Draft-Only | העלאת חשבונית בודדת לאשף `/refunds/medical-equipment` (`input#medical-equipment-upload`) שבו האתר מבצע OCR בצד שרת — עצירה לפני המשך. |
@@ -52,6 +57,24 @@ pip install -e ".[ocr]"
 ```bash
 export SHIKUM_OLLAMA_VISION_MODEL="llama3.2-vision"
 ```
+
+## הגדרת התחברות ושליחה אוטומטית
+
+משתני סביבה (או קובץ `.shikum_credentials.json` עם המפתחות `id_number`, `phone`, `email`, `method`):
+
+| משתנה | תיאור |
+|---|---|
+| `SHIKUM_ID_NUMBER` | מספר ת"ז של בעל החשבון (נבדקת ספרת ביקורת). |
+| `SHIKUM_LOGIN_PHONE` | טלפון נייד לקבלת הקוד. |
+| `SHIKUM_LOGIN_EMAIL` | דוא"ל לקבלת הקוד (חלופה לטלפון). |
+| `SHIKUM_LOGIN_METHOD` | `phone` או `email` (ברירת מחדל: phone אם הוגדר). |
+| `SHIKUM_CREDENTIALS_FILE` | נתיב חלופי לקובץ הפרטים. |
+| `SHIKUM_HEADLESS` | `1` להרצה ללא חלון (שרת/עוזר אישי). ברירת מחדל: חלון גלוי. |
+| `SHIKUM_AUTO_SUBMIT` | `0` מכבה שליחה (כל `submit_*` נשאר טיוטה). |
+
+זרימה לעוזר אישי: העוזר מקבל קבלה ← `parse_receipt` ← `submit_reimbursement`. אם מוחזר `login_required` עם `otp_required`, העוזר מבקש מבעל החשבון את הקוד, קורא ל-`submit_login_otp` ומריץ שוב.
+
+**מומלץ:** בהרצה הראשונה הפעל `prepare_reimbursement_draft` עם חלון גלוי כדי לוודא שהבחירות והסלקטורים נכונים, ורק אז עבור ל-`submit_reimbursement`.
 
 ## חיבור ל-Antigravity / Claude Code / NanoClaw
 

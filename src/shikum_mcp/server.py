@@ -1,4 +1,4 @@
-"""FastMCP stdio server for shikum-mcp (Local-First, Draft-Only, Zero-PHI).
+"""FastMCP stdio server for shikum-mcp (Local-First, Zero-PHI, unattended login and submit).
 
 Mapped against the verified React + Material-UI personal portal (`myshikum.mod.gov.il`)
 and Azure AD B2C human-in-the-loop sign-in (`login.myshikum.mod.gov.il`).
@@ -29,11 +29,14 @@ mcp = _MCPServer(
     instructions=(
         f"{DISCLAIMER_HE}\n"
         "Local-first, privacy-first MCP server for myshikum.mod.gov.il & shikum.mod.gov.il. "
-        "HARD RULES: (1) Never automate ID-number or SMS OTP login; always pause for manual "
-        "human login on login.myshikum.mod.gov.il. (2) Never auto-fill ANY government ID number "
-        "(user, spouse, child) into any field. (3) Never submit forms automatically — always "
-        "prepare drafts and let the user review and click 'שליחת הבקשה' manually. "
-        "(4) Never ask for medical diagnoses or sensitive PHI."
+        "LOGIN: ensure_shikum_session fills the account holder's ID and phone/email from local "
+        "configuration and requests a one-time code; when it returns status 'otp_required', ask "
+        "the account holder for the code and pass it to submit_login_otp. Never ask for or repeat "
+        "the ID number in chat. SENDING: submit_reimbursement, submit_quick_medical_equipment_refund "
+        "and submit_inquiry actually send the request and return the portal's request number; "
+        "prepare_* tools only fill a draft. Identical receipts are not sent twice unless "
+        "allow_duplicate=True. Never fill a spouse's or child's ID number. "
+        "Never ask for medical diagnoses or sensitive PHI."
     ),
 )
 
@@ -57,13 +60,23 @@ def _get_rights_kb() -> RightsKnowledgeBase:
 
 @mcp.tool()
 async def ensure_shikum_session(wait_timeout_seconds: int = 120) -> dict[str, Any]:
-    """Open myshikum.mod.gov.il in a visible local Chromium window (headless=False).
+    """Log in to myshikum.mod.gov.il.
 
-    Detects an existing authenticated session or waits for the user to complete
-    manual Azure AD B2C login (ID + SMS OTP on login.myshikum.mod.gov.il).
-    Never stores or enters credentials, ID numbers, or OTP codes.
+    If a saved session exists, returns status 'logged_in'. Otherwise fills the ID number and
+    phone/email configured locally (SHIKUM_ID_NUMBER, SHIKUM_LOGIN_PHONE or SHIKUM_LOGIN_EMAIL),
+    requests the one-time code and returns status 'otp_required' with a masked destination.
+    Then call submit_login_otp with the code. Credentials are never returned.
     """
     return await _get_browser().ensure_session(wait_timeout_seconds=wait_timeout_seconds)
+
+
+@mcp.tool()
+async def submit_login_otp(code: str) -> dict[str, Any]:
+    """Complete login with the one-time code (4-8 digits) sent by SMS or email.
+
+    Call after ensure_shikum_session (or any submit_* tool) returned status 'otp_required'.
+    """
+    return await _get_browser().submit_login_otp(code)
 
 
 @mcp.tool()
@@ -106,6 +119,84 @@ async def prepare_reimbursement_draft(
         attachment_type=attachment_type,
     )
     return draft.to_dict()
+
+
+@mcp.tool()
+async def submit_reimbursement(
+    file_path: str,
+    category: str,
+    amount: float,
+    date: str,
+    notes: str = "",
+    subcategory: str = "",
+    attachment_type: str = "חשבונית מס / קבלה",
+    allow_duplicate: bool = False,
+) -> dict[str, Any]:
+    """Fill AND SEND a reimbursement request on myshikum.mod.gov.il/reimbursements.
+
+    Pass both category (e.g. 'תרופות, ציוד וטיפול רפואי') and subcategory
+    (e.g. 'ציוד ואביזרי עזר'): the form opens only after the subtopic is chosen.
+    Amount and date go into the free-text note, since the form has no dedicated fields.
+    The request number (format YY-NNNNNNN) may be assigned later; then check_inquiry_updates shows it.
+
+    Fills topic/subtopic, amount/date/notes, attaches the receipt, clicks 'שליחת הבקשה' and
+    waits for the portal confirmation. Returns status 'submitted' with request_number on success.
+    Does not send if required fields are missing, or if the same receipt file was already sent
+    (status 'duplicate_skipped') unless allow_duplicate=True. Returns 'login_required' if a
+    one-time code is needed first.
+    """
+    result = await _get_browser().prepare_reimbursement_draft(
+        file_path=file_path,
+        category=category,
+        amount=amount,
+        date=date,
+        notes=notes,
+        subcategory=subcategory,
+        attachment_type=attachment_type,
+        submit=True,
+        allow_duplicate=allow_duplicate,
+    )
+    return result.to_dict()
+
+
+@mcp.tool()
+async def submit_quick_medical_equipment_refund(
+    file_path: str, allow_duplicate: bool = False
+) -> dict[str, Any]:
+    """Upload AND SEND a single medical-equipment invoice via the /refunds/medical-equipment wizard.
+
+    Uploads the invoice, lets the portal OCR it, steps through 'המשך', clicks the final send
+    button and returns the confirmation. Duplicate receipts are skipped unless allow_duplicate=True.
+    """
+    result = await _get_browser().prepare_quick_medical_equipment_refund(
+        file_path=file_path, submit=True, allow_duplicate=allow_duplicate
+    )
+    return result.to_dict()
+
+
+@mcp.tool()
+async def submit_inquiry(
+    subject: str,
+    category: str,
+    body: str,
+    attachment_paths: list[str] | None = None,
+    subcategory: str = "",
+    attachment_type: str = "אחר",
+) -> dict[str, Any]:
+    """Fill AND SEND an inquiry on myshikum.mod.gov.il/universalRequest/3.
+
+    Returns status 'submitted' with request_number when the portal confirms.
+    """
+    result = await _get_browser().prepare_inquiry_draft(
+        subject=subject,
+        category=category,
+        body=body,
+        attachment_paths=attachment_paths or [],
+        subcategory=subcategory,
+        attachment_type=attachment_type,
+        submit=True,
+    )
+    return result.to_dict()
 
 
 @mcp.tool()

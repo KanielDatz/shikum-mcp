@@ -49,3 +49,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# Local login credentials (NEVER commit!)
+.shikum_credentials.json

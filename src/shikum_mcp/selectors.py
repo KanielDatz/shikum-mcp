@@ -74,6 +74,98 @@ class PortalSelectors:
         "text=הזדהות לאומית",
     )
 
+    # ---- Unattended login on login.myshikum.mod.gov.il (Azure AD B2C) ----
+    # Used ONLY on the login host, with credentials read from the local machine.
+    # Mapped from the live B2C_1A_PA_signin custom policy (3 screens on one URL):
+    # (1) ID number -> 'התחברות עם קוד חד פעמי'; (2) phone/email radio + contact -> #continue-button;
+    # (3) #verificationCode -> verify -> #continue[form='attributeVerification'].
+    login_id_input: tuple[str, ...] = (
+        "input[type='number'][placeholder*='תעודת זהות']",
+        "input[placeholder='תעודת זהות (חובה)']",
+        "input[placeholder*='תעודת זהות']",
+        "input[aria-label*='תעודת זהות']",
+    )
+    login_otp_method_button: tuple[str, ...] = (
+        "button:has-text('התחברות עם קוד חד פעמי')",
+        "a:has-text('התחברות עם קוד חד פעמי')",
+    )
+    login_method_phone_option: tuple[str, ...] = (
+        "#otp-phone",
+        "input[name='otp-option'][id*='phone' i]",
+        "label:has-text('נייד')",
+    )
+    login_method_email_option: tuple[str, ...] = (
+        "#otp-email",
+        "input[name='otp-option'][id*='email' i]",
+        "label:has-text('דואר אלקטרוני')",
+    )
+    login_phone_input: tuple[str, ...] = (
+        "#phone-number",
+        "input[name='phone']",
+        "input[autocomplete='tel']",
+        "input[placeholder*='טלפון']",
+    )
+    login_email_input: tuple[str, ...] = (
+        "#email",
+        "input[type='email']",
+        "input[placeholder*='דואר אלקטרוני']",
+    )
+    login_send_code_button: tuple[str, ...] = (
+        "#continue-button",
+        "button.blue.button",
+    )
+    login_otp_input: tuple[str, ...] = (
+        "#verificationCode",
+        "input[aria-label='verification Code']",
+        "input[autocomplete='one-time-code']",
+    )
+    login_verify_button: tuple[str, ...] = (
+        "#DisplayControlVerification_but_verify_code",
+        "button.verifyCode",
+        "button[aria-label='Verify code']",
+    )
+    login_final_continue_button: tuple[str, ...] = (
+        "#continue[form='attributeVerification']",
+        "button#continue",
+    )
+    login_error_indicators: tuple[str, ...] = (
+        "#claimVerificationServerError",
+        "#fieldIncorrect",
+        "#requiredFieldMissing",
+        ".error.pageLevel",
+        ".error_container",
+        ".error.itemLevel",
+        "[role='alert']",
+    )
+
+    # ---- Final submission (used ONLY by the submit_* tools) ----
+    final_submit_button: tuple[str, ...] = (
+        "button[aria-label='שליחת הבקשה']",
+        "button:has-text('שליחת הבקשה')",
+        "button:has-text('שליחת הפנייה')",
+        "button:has-text('אישור ושליחה')",
+    )
+    wizard_next_button: tuple[str, ...] = (
+        "button:has-text('המשך')",
+        "button:has-text('הבא')",
+    )
+    # Mapped: success route is /universalRequest/{group}/{topic}/{form}/success with
+    # heading 'פנייתך התקבלה בהצלחה'. That page has a SECOND 'שליחת הבקשה' (optional
+    # follow-up) which must never be clicked.
+    submit_success_indicators: tuple[str, ...] = (
+        "text=פנייתך התקבלה בהצלחה",
+        "text=התקבלה בהצלחה",
+        "text=הבקשה נשלחה",
+        "text=נשלחה בהצלחה",
+    )
+    # Only field-level MUI errors: generic [role=alert] banners (e.g. 'מעבר לתהליך מותאם')
+    # are present on normal forms and must not be read as a rejection.
+    form_error_indicators: tuple[str, ...] = (
+        "#request-note-helper-text.Mui-error",
+        "p.MuiFormHelperText-root.Mui-error",
+        ".MuiFormHelperText-root.Mui-error",
+    )
+
     # Shared universalRequest / generic reimbursement note & attachment chips
     request_note: tuple[str, ...] = (
         "#request-note",
@@ -123,8 +215,9 @@ class PortalSelectors:
         "textarea[aria-label*='הערות']",
         "textarea",
     )
+    # Hidden input that renders only after an attachment-type chip is clicked
     reimbursement_file_input: tuple[str, ...] = (
-        "input#medical-equipment-upload",
+        "input[type='file'][aria-label='בחר קבצים להעלאה']",
         "input[type='file']",
     )
 
@@ -150,6 +243,7 @@ class PortalSelectors:
         "textarea",
     )
     inquiry_file_input: tuple[str, ...] = (
+        "input[type='file'][aria-label='בחר קבצים להעלאה']",
         "input[type='file']",
     )
 
@@ -178,13 +272,15 @@ class PortalSelectors:
 
     # Read-only /applies inquiry tracker row candidates
     applies_rows: tuple[str, ...] = (
+        "div.MuiAccordion-heading",
         "table tbody tr",
         "[role='row']",
         ".MuiAccordion-root",
         "[data-testid*='apply']",
     )
 
-    # HARD SAFETY DENYLIST #1: Final submission buttons MUST NEVER be clicked automatically.
+    # SAFETY DENYLIST #1: Submission buttons are never clicked by draft/fill helpers.
+    # Only the explicit submit_* tools click `final_submit_button`.
     submit_button_denylist: tuple[str, ...] = field(
         default=(
             "button[aria-label='שליחת הבקשה']",
@@ -199,7 +295,8 @@ class PortalSelectors:
         )
     )
 
-    # HARD SAFETY DENYLIST #2: Government ID number / OTP fields MUST NEVER be auto-filled.
+    # SAFETY DENYLIST #2: ID number / OTP fields are never filled by portal form helpers.
+    # The account holder's own ID is entered ONLY by the login flow, ONLY on the login host.
     id_number_field_denylist: tuple[str, ...] = field(
         default=(
             "input[placeholder*='תעודת זהות']",
