@@ -304,6 +304,36 @@ class PortalSelectors:
         "[data-testid*='apply']",
     )
 
+    # Expanding one /applies inquiry (read-only): the accordion, its header button and its body.
+    applies_accordion: tuple[str, ...] = (".MuiAccordion-root",)
+    applies_accordion_summary: tuple[str, ...] = (
+        "button.MuiAccordionSummary-root",
+        ".MuiAccordionSummary-root",
+    )
+    applies_accordion_details: tuple[str, ...] = (
+        ".MuiAccordionDetails-root",
+        ".MuiCollapse-root",
+    )
+
+    # The form area for screenshots (screenshot_scope="form"): skips header, side menu, footer.
+    screenshot_form_area: tuple[str, ...] = (
+        "main form",
+        "form",
+        "main",
+        "[role='main']",
+        "#root .MuiContainer-root",
+    )
+
+    # Topic / sub-topic picker cards on /reimbursements and /universalRequest/3, used to list
+    # the available options when a category or subcategory is not found.
+    picker_options: tuple[str, ...] = (
+        "button[aria-label^='נווט אל']",
+        ".MuiCardActionArea-root",
+        ".MuiCard-root",
+        "main [role='button']",
+        "main button",
+    )
+
     # SAFETY DENYLIST #1: Submission buttons are never clicked by draft/fill helpers.
     # Only the explicit submit_* tools click `final_submit_button`.
     submit_button_denylist: tuple[str, ...] = field(

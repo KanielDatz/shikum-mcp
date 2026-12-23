@@ -19,6 +19,7 @@ from typing import Any
 OTP_MODES = ("manual", "agent_email")
 SEND_POLICIES = ("drafts_only", "confirm_each", "auto")
 CREDENTIAL_STORES = ("keyring", "env", "file")
+SCREENSHOT_SCOPES = ("form", "full")
 
 # Ranked from safest to least safe: an agent may move a setting toward the safe end only.
 _SEND_POLICY_RANK = {p: i for i, p in enumerate(SEND_POLICIES)}
@@ -47,6 +48,7 @@ class Settings:
     max_file_mb: float = 10.0
     screenshot_retention_hours: float = 24.0
     redact_screenshots: bool = True
+    screenshot_scope: str = "form"
     history_retention_days: int = 365
     chromium_path: str = ""
     headless: bool = False
@@ -76,6 +78,7 @@ ENV_KEYS: dict[str, str] = {
     "max_file_mb": "SHIKUM_MAX_FILE_MB",
     "screenshot_retention_hours": "SHIKUM_SCREENSHOT_RETENTION_HOURS",
     "redact_screenshots": "SHIKUM_REDACT_SCREENSHOTS",
+    "screenshot_scope": "SHIKUM_SCREENSHOT_SCOPE",
     "history_retention_days": "SHIKUM_HISTORY_RETENTION_DAYS",
     "chromium_path": "SHIKUM_CHROMIUM_PATH",
     "headless": "SHIKUM_HEADLESS",
@@ -158,6 +161,31 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
+def config_file_warning() -> str | None:
+    """A visible warning when no config file is found, instead of silently using the defaults.
+
+    In a container with an ephemeral HOME, ~/.config disappears on restart and every setting
+    (send_policy, otp_mode, ...) quietly falls back to its safe default. Say so.
+    """
+    path = config_path()
+    if path.exists():
+        return None
+    from_env = sorted(k for k in ENV_KEYS.values() if os.environ.get(k, "").strip())
+    env_note = f" Settings from environment variables still apply: {', '.join(from_env)}." if from_env else ""
+    if os.environ.get("SHIKUM_CONFIG_FILE", "").strip():
+        return (
+            f"SHIKUM_CONFIG_FILE points to {path}, which does not exist. The safe defaults are in use "
+            "(send_policy=drafts_only, otp_mode=manual). Check the path or the volume it is on, or run "
+            f"`shikum-mcp init` to create it.{env_note}"
+        )
+    return (
+        f"No config file at {path}: the safe defaults are in use (send_policy=drafts_only, "
+        "otp_mode=manual). Run `shikum-mcp init`. In a container whose HOME is not kept between "
+        "restarts, put the config on a persistent path and set SHIKUM_CONFIG_FILE (and "
+        f"SHIKUM_CREDENTIALS_FILE / SHIKUM_DATA_DIR for the login details and state).{env_note}"
+    )
+
+
 # ---------------- private files ----------------
 
 
@@ -226,6 +254,8 @@ def _validate(s: Settings) -> None:
         raise ValueError(f"send_policy must be one of {SEND_POLICIES}")
     if s.credential_store not in CREDENTIAL_STORES:
         raise ValueError(f"credential_store must be one of {CREDENTIAL_STORES}")
+    if s.screenshot_scope not in SCREENSHOT_SCOPES:
+        raise ValueError(f"screenshot_scope must be one of {SCREENSHOT_SCOPES}")
     if not (0 < s.max_file_mb <= 50):
         raise ValueError("max_file_mb must be between 0 and 50")
     if s.screenshot_retention_hours < 0 or s.history_retention_days < 0:
@@ -271,6 +301,9 @@ def load_settings() -> Settings:
     except ValueError:
         # A broken value never loosens anything: fall back to the safe defaults for policy keys
         safe = Settings()
+        if s.screenshot_scope not in SCREENSHOT_SCOPES:
+            s.screenshot_scope = safe.screenshot_scope
+            sources["screenshot_scope"] = "default (invalid value ignored)"
         for key in ("otp_mode", "send_policy"):
             if getattr(s, key) not in (OTP_MODES if key == "otp_mode" else SEND_POLICIES):
                 setattr(s, key, getattr(safe, key))
@@ -309,6 +342,8 @@ def is_safer_or_equal(key: str, current: Any, new: Any) -> bool:
         return True  # duplicate protection uses it; any value is a user preference
     if key in ("headless", "notify_draft_screenshot", "notify_request_number"):
         return True
+    if key == "screenshot_scope":
+        return str(new) in SCREENSHOT_SCOPES  # what the screenshot covers; same masking either way
     # attachment_dir, credential_store, chromium_path, proxy, no_sandbox, ignore_https_errors
     return False
 

@@ -33,6 +33,7 @@ from shikum_mcp.settings import (
     OTP_MODES,
     SEND_POLICIES,
     Settings,
+    config_file_warning,
     config_path,
     ensure_private_dir,
     file_mode,
@@ -127,6 +128,17 @@ QUESTIONS: list[dict[str, Any]] = [
         "default": True,
     },
     {
+        "id": "screenshot_scope",
+        "who": "agent",
+        "question": "צילומי מסך: רק אזור הטופס (מומלץ) או כל העמוד?",
+        "explain": (
+            "form: רק אזור הטופס, בלי כותרת, תפריט צד ותחתית, כך שקל לבדוק אותו בצ'אט. "
+            "full: כל העמוד. ההסתרה של ת\"ז, נייד ומייל זהה בשני המצבים."
+        ),
+        "options": ["form", "full"],
+        "default": "form",
+    },
+    {
         "id": "history_retention_days",
         "who": "agent",
         "question": "כמה ימים לזכור אילו קבלות כבר נשלחו?",
@@ -161,6 +173,7 @@ AGENT_SETTABLE = {
     "max_file_mb",
     "screenshot_retention_hours",
     "redact_screenshots",
+    "screenshot_scope",
     "history_retention_days",
     "headless",
     "notify_draft_screenshot",
@@ -174,6 +187,7 @@ _INIT_FLAGS = {
     "attachment_dir": "--attachment-dir",
     "max_file_mb": "--max-file-mb",
     "screenshot_retention_hours": "--screenshot-retention-hours",
+    "screenshot_scope": "--screenshot-scope",
     "history_retention_days": "--history-retention-days",
     "chromium_path": "--chromium-path",
     "proxy": "--proxy",
@@ -258,7 +272,9 @@ def run_checks(launch: bool = False, network: bool = False, login_dry_run: bool 
         mode = file_mode(cfg)
         out.append(_check("config_file", "ok" if mode == "0o600" else "fail", f"{cfg} ({mode})"))
     else:
-        out.append(_check("config_file", "warn", f"{cfg} missing: run `shikum-mcp init` (safe defaults apply)"))
+        # An explicit SHIKUM_CONFIG_FILE that is missing is almost always a lost volume: fail loudly.
+        explicit = bool(os.environ.get("SHIKUM_CONFIG_FILE", "").strip())
+        out.append(_check("config_file", "fail" if explicit else "warn", config_file_warning() or str(cfg)))
 
     cs = credentials_status()
     if cs.get("valid"):
@@ -483,6 +499,7 @@ def run_init(args: argparse.Namespace, reader: Callable[[str], str] = input, sec
         ("max_file_mb", None),
         ("screenshot_retention_hours", None),
         ("redact_screenshots", ["yes", "no"]),
+        ("screenshot_scope", ["form", "full"]),
         ("history_retention_days", None),
     ]
     for key, options in simple:
@@ -556,7 +573,10 @@ def run_init(args: argparse.Namespace, reader: Callable[[str], str] = input, sec
     print(f"  אחסון פרטים: {final_store}")
     print(f"  שליחה: {preview.send_policy}")
     print(f"  תיקיית קבצים: {preview.attachment_dir} (עד {preview.max_file_mb}MB)")
-    print(f"  צילומי מסך: מחיקה אחרי {preview.screenshot_retention_hours} שעות, הסתרה={preview.redact_screenshots}")
+    print(
+        f"  צילומי מסך: מחיקה אחרי {preview.screenshot_retention_hours} שעות, הסתרה={preview.redact_screenshots}, "
+        f"היקף={preview.screenshot_scope}"
+    )
     print(f"  היסטוריית שליחות: {preview.history_retention_days} ימים")
     if preview.chromium_path or preview.headless or preview.no_sandbox or preview.proxy:
         print(f"  דפדפן: {preview.chromium_path or 'Playwright'}, headless={preview.headless}, no_sandbox={preview.no_sandbox}")
@@ -610,6 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--attachment-dir")
     init.add_argument("--max-file-mb", type=float)
     init.add_argument("--screenshot-retention-hours", type=float)
+    init.add_argument("--screenshot-scope", choices=["form", "full"])
     init.add_argument("--history-retention-days", type=int)
     init.add_argument("--chromium-path")
     init.add_argument("--proxy")
@@ -640,7 +661,13 @@ def purge_targets(history: bool, credentials: bool, everything: bool) -> list[Pa
     from shikum_mcp.settings import credentials_path, profile_dir, screenshot_dir, state_dir
 
     st = state_dir()
-    targets = [profile_dir(), screenshot_dir(), st / "otp_requests.json", st / "applies_snapshot.json"]
+    targets = [
+        profile_dir(),
+        screenshot_dir(),
+        st / "otp_requests.json",
+        st / "applies_snapshot.json",
+        st / "inquiry_threads.json",
+    ]
     if history or everything:
         targets.append(st / "submissions.json")
     if credentials or everything:
@@ -700,6 +727,11 @@ def cli(argv: list[str]) -> int:
         return run_purge(args)
     if args.command == "show":
         s = load_settings()
-        print(json.dumps({"config_file": str(config_path()), "settings": s.public_dict(), "credentials": credentials_status()}, ensure_ascii=False, indent=2))
+        shown = {"config_file": str(config_path()), "settings": s.public_dict(), "credentials": credentials_status()}
+        warning = config_file_warning()
+        if warning:
+            shown["config_warning"] = warning
+            print(f"warning: {warning}", file=sys.stderr)
+        print(json.dumps(shown, ensure_ascii=False, indent=2))
         return 0
     return 2

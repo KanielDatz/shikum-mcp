@@ -36,6 +36,9 @@ from shikum_mcp.portal_map import (
     ALLOWED_PORTAL_HOSTS,
     DAYCARE_GOTCHA_WARNING,
     LOGIN_HOST,
+    REIMBURSEMENT_ENTRY_CATEGORIES,
+    REIMBURSEMENT_MEDICAL_SUBCATEGORIES,
+    UNIVERSAL_REQUEST_TAXONOMY,
     mentions_daycare_gotcha,
 )
 from shikum_mcp.redaction import redact_text
@@ -145,6 +148,98 @@ def _is_id_or_otp_field(info: dict[str, str]) -> bool:
     if "identity" in name or "identity" in el_id or name in {"tz", "id", "idnum"}:
         return True
     return False
+
+
+def extract_otp_code(text: str) -> str | None:
+    """The 4-8 digit code from what the person typed: '1234', '12 34', '12-34' or 'הקוד הוא 1234'.
+
+    Returns None when there is no code, or more than one candidate (ambiguous).
+    """
+    raw = text or ""
+    compact = re.sub(r"[\s\-]", "", raw)
+    if _OTP_RE.match(compact):
+        return compact
+    found = re.findall(r"(?<!\d)\d{4,8}(?!\d)", raw)
+    return found[0] if len(found) == 1 else None
+
+
+def _israel_clock(epoch: float) -> str:
+    """HH:MM in Israel time (the portal's time zone), whatever the container's zone is."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.fromtimestamp(epoch, tz=ZoneInfo("Asia/Jerusalem")).strftime("%H:%M")
+    except Exception:
+        return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%H:%M UTC")
+
+
+_THREAD_DATE_LINE = re.compile(r"^\s*\d{1,2}[./]\d{1,2}[./]\d{2,4}\b")
+
+
+def inquiry_key(item: dict[str, str]) -> str:
+    """Snapshot key: the request number, or topic|sub-topic|date while it has none yet."""
+    if item.get("request_number"):
+        return item["request_number"]
+    return "~" + "|".join((item.get("title", ""), item.get("subcategory", ""), item.get("last_update", "")))
+
+
+def match_previous_inquiry(item: dict[str, str], previous: dict[str, dict[str, str]], used: set[str]) -> str | None:
+    """Find this inquiry in the previous snapshot.
+
+    By request number first. An inquiry may have no number yet and get one later; matching by
+    number alone would then report it as new, so fall back to topic + sub-topic (+ date).
+    """
+    key = inquiry_key(item)
+    if key in previous and key not in used:
+        return key
+    title, sub = item.get("title", ""), item.get("subcategory", "")
+    candidates = [
+        k
+        for k, v in previous.items()
+        if k not in used
+        and not v.get("request_number")
+        and v.get("title") == title
+        and (not v.get("subcategory") or v.get("subcategory") == sub)
+    ]
+    same_date = [k for k in candidates if previous[k].get("last_update") == item.get("last_update")]
+    if len(same_date) == 1:
+        return same_date[0]
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+def load_inquiry_snapshot(raw: Any) -> dict[str, dict[str, str]]:
+    """Read the /applies snapshot; the old format was {key: status}."""
+    if isinstance(raw, dict) and isinstance(raw.get("items"), dict):
+        return {str(k): dict(v) for k, v in raw["items"].items() if isinstance(v, dict)}
+    out: dict[str, dict[str, str]] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            numbered = bool(re.search(r"\d", str(k)))
+            out[str(k)] = {
+                "status": str(v),
+                "request_number": str(k) if numbered else "",
+                "title": "" if numbered else str(k),
+            }
+    return out
+
+
+def split_thread_messages(text: str) -> list[str]:
+    """Split an inquiry thread into messages, newest first (the portal lists the oldest last).
+
+    Heuristic: a message starts at a line that begins with a date (D.M.YYYY). Without date
+    lines the whole thread is one message.
+    """
+    lines = [ln.rstrip() for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return []
+    starts = [i for i, ln in enumerate(lines) if _THREAD_DATE_LINE.match(ln)]
+    if len(starts) < 2:
+        return ["\n".join(lines)]
+    starts[0] = 0  # text before the first date belongs to the first (newest) message
+    bounds = starts + [len(lines)]
+    return ["\n".join(lines[a:b]) for a, b in zip(bounds, bounds[1:]) if a < b]
 
 
 def _is_allowed_navigation(url: str) -> bool:
@@ -264,9 +359,15 @@ class DraftResult:
     manual_steps_required: list[str] = field(default_factory=list)
     request_number: str | None = None
     disclaimer: str = DISCLAIMER_HE
+    available_options: list[str] | None = None
+    known_options: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        for key in ("available_options", "known_options"):
+            if out.get(key) is None:
+                out.pop(key, None)
+        return out
 
 
 def _attachment_rejected(message: str) -> DraftResult:
@@ -386,19 +487,37 @@ class ShikumBrowserManager:
                 pass
         return removed
 
-    async def _save_screenshot(self, page: Any, prefix: str) -> str:
+    async def _save_screenshot(self, page: Any, prefix: str, scope: str | None = None) -> str:
+        """Save a screenshot (fields with ID/phone/email/code masked when redact_screenshots).
+
+        scope "form" (default setting) captures only the form area, without the header, side
+        menu and footer, so it is easy to review in a chat; "full" captures the whole page.
+        Falls back to the full page when no form area is found.
+        """
         ensure_private_dir(self.screenshot_dir)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         path = self.screenshot_dir / f"{prefix}_{ts}.png"
-        kwargs: dict[str, Any] = {"path": str(path), "full_page": True}
-        if load_settings().redact_screenshots:
+        settings = load_settings()
+        mask_kwargs: dict[str, Any] = {}
+        if settings.redact_screenshots:
             # Black boxes over login and contact fields (ID, phone, email, code).
-            kwargs["mask"] = [page.locator(sel) for sel in self.selectors.screenshot_mask]
-            kwargs["mask_color"] = "#000000"
-        try:
-            await page.screenshot(**kwargs)
-        except TypeError:  # very old Playwright without mask support
-            await page.screenshot(path=str(path), full_page=True)
+            mask_kwargs["mask"] = [page.locator(sel) for sel in self.selectors.screenshot_mask]
+            mask_kwargs["mask_color"] = "#000000"
+        saved = False
+        if (scope or settings.screenshot_scope) == "form":
+            area = await self._first_visible(page, self.selectors.screenshot_form_area)
+            if area is not None and hasattr(area, "screenshot"):
+                try:
+                    await area.screenshot(path=str(path), **mask_kwargs)
+                    saved = True
+                except Exception:
+                    saved = False
+        if not saved:
+            kwargs: dict[str, Any] = {"path": str(path), "full_page": True, **mask_kwargs}
+            try:
+                await page.screenshot(**kwargs)
+            except TypeError:  # very old Playwright without mask support
+                await page.screenshot(path=str(path), full_page=True)
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -680,6 +799,18 @@ class ShikumBrowserManager:
             "code_length": len(boxes) or None,
             "steps": steps,
         }
+        # A ready message for asking the person in chat (manual mode, and the fallback when the
+        # code email does not arrive): where the code went, how long it is, and until when it works.
+        until = _israel_clock(requested + OTP_VALID_SECONDS)
+        digits = f"{len(boxes)} ספרות" if boxes else "4-8 ספרות"
+        digits_en = f"{len(boxes)}-digit" if boxes else "4-8 digit"
+        out["ask_account_holder"] = (
+            f"אגף השיקום שלח קוד התחברות אל {creds.masked_contact}. שלח לי אותו כאן ({digits}, תקף עד {until})."
+        )
+        out["ask_account_holder_en"] = (
+            f"The Rehabilitation portal sent a login code to {creds.masked_contact}. "
+            f"Please send me the {digits_en} code here (valid until {until} Israel time)."
+        )
         if mode == "agent_email" and creds.method == "email":
             out["email"] = {
                 "from": OTP_EMAIL_SENDER,
@@ -691,7 +822,8 @@ class ShikumBrowserManager:
                 f"{requested_iso} whose subject starts with the text in email.subject_starts_with. "
                 "Extract only the 4-8 digit code and pass it to submit_login_otp. Do not forward, "
                 "quote, save or summarize the email. If no such email arrives within about 2 minutes, "
-                "stop and tell the account holder; do not request another code more than once."
+                "send the account holder the text in ask_account_holder and use the code they reply "
+                "with instead; do not request another code (the portal allows about 3 per 10 minutes)."
             )
             out["message"] = (
                 f"קוד חד פעמי נשלח אל {creds.masked_contact}. במצב agent_email הסוכן קורא את הקוד "
@@ -699,8 +831,10 @@ class ShikumBrowserManager:
             )
         else:
             out["agent_instructions"] = (
-                "Ask the account holder for the code they just received and pass it to "
-                "submit_login_otp. Do not search their mailbox or messages for it (otp_mode is manual)."
+                "Send the account holder the text in ask_account_holder (or ask_account_holder_en), "
+                "then pass the digits they reply with to submit_login_otp. Do not search their mailbox "
+                "or messages for it (otp_mode is manual). Do not call ensure_shikum_session again while "
+                "waiting: that sends a new code and the portal allows about 3 codes per 10 minutes."
             )
             out["message"] = (
                 f"קוד חד פעמי נשלח אל {creds.masked_contact} (תקף 5 דקות). "
@@ -774,8 +908,8 @@ class ShikumBrowserManager:
 
     async def submit_login_otp(self, code: str) -> dict[str, Any]:
         """Enter the one-time code on the login host and wait for the portal session."""
-        clean = re.sub(r"\s|-", "", code or "")
-        if not _OTP_RE.match(clean):
+        clean = extract_otp_code(code)
+        if clean is None:
             raise ValueError("The one-time code must be 4-8 digits.")
 
         page = await self._ensure_context()
@@ -828,6 +962,18 @@ class ShikumBrowserManager:
             waited += 1000
 
         error = await self._visible_error_text(page, self.selectors.login_error_indicators)
+        requested = getattr(self, "_code_requested_at", None)
+        if requested and time.time() - requested > OTP_VALID_SECONDS:
+            return {
+                "authenticated": False,
+                "status": "otp_expired",
+                "message": (
+                    f"הקוד נשלח לפני {int((time.time() - requested) // 60)} דקות ותוקפו 5 דקות. "
+                    "הפעל ensure_shikum_session כדי לבקש קוד חדש."
+                ),
+                "url": page.url,
+                "disclaimer": DISCLAIMER_HE,
+            }
         return {
             "authenticated": False,
             "status": "otp_rejected_or_timeout",
@@ -1096,6 +1242,79 @@ class ShikumBrowserManager:
         await loc.click()
         return True
 
+    async def _picker_option_texts(self, page: Any, limit: int = 60) -> list[str]:
+        """Visible topic / sub-topic card titles on a picker page (read-only, never clicks)."""
+        out: list[str] = []
+        seen: set[str] = set()
+        for sel in self.selectors.picker_options:
+            loc = page.locator(sel)
+            try:
+                if int(await loc.count()) == 0 or not hasattr(loc, "all_inner_texts"):
+                    continue
+                texts = await loc.all_inner_texts()
+            except Exception:
+                continue
+            for raw in texts:
+                lines = [ln.strip() for ln in str(raw).splitlines() if ln.strip()]
+                if not lines:
+                    continue
+                title = lines[0]  # a card's first line is its title; the rest is a description
+                if len(title) > 80 or title in seen or any(tok in title for tok in _SUBMIT_TEXT_DENYLIST):
+                    continue
+                seen.add(title)
+                out.append(title)
+                if len(out) >= limit:
+                    return out
+        return out
+
+    async def _option_not_found(
+        self,
+        page: Any,
+        *,
+        prefix: str,
+        level: str,
+        wanted: str,
+        filled: dict[str, Any],
+        warnings: list[str],
+        known: tuple[str, ...] | list[str] | None,
+    ) -> DraftResult:
+        """Stop before filling anything else when the topic / sub-topic was not found.
+
+        A wrong or unknown name used to give a partial draft that looked ready. Now the
+        result says what was not found and lists the options visible on the page.
+        """
+        options = await self._picker_option_texts(page)
+        shot = await self._save_screenshot(page, f"{prefix}_{level}_not_found")
+        if level == "subcategory_required":
+            status = "subcategory_required"
+            message = (
+                f"הנושא '{wanted}' נבחר, אבל הטופס נפתח רק אחרי בחירת תת-נושא. לא מולא ולא צורף דבר. "
+                "קרא שוב עם subcategory מתוך available_options, בדיוק כפי שהוא כתוב בעמוד."
+            )
+            missing = ["subcategory"]
+        else:
+            status = f"{level}_not_found"
+            label = "הנושא" if level == "category" else "תת-הנושא"
+            message = (
+                f"{label} '{wanted}' לא נמצא בעמוד. לא מולא ולא צורף דבר. "
+                f"בחר {'נושא' if level == 'category' else 'תת-נושא'} מתוך available_options, "
+                "בדיוק כפי שהוא כתוב בעמוד, וקרא שוב."
+            )
+            missing = [level]
+        return DraftResult(
+            status=status,
+            submitted=False,
+            message=message,
+            page_url=page.url,
+            filled_fields=filled,
+            missing_fields=missing,
+            screenshot_path=shot,
+            warnings=warnings,
+            manual_steps_required=["בחירת נושא / תת-נושא מהרשימה וקריאה חוזרת."],
+            available_options=options,
+            known_options=list(known) if known else None,
+        )
+
     async def _find_aria_option(self, page: Any, value: str) -> Any | None:
         """Locate a visible option inside an open React/MUI or ARIA listbox overlay."""
         quoted = json.dumps(value, ensure_ascii=False)
@@ -1330,21 +1549,43 @@ class ShikumBrowserManager:
 
         # Try clicking the category card/accordion by visible text (live MUI flow),
         # falling back to form select/combobox if present.
+        via_picker = False
         if await self._click_visible_text(page, category):
             filled["category"] = category
+            via_picker = True
         else:
             await self._fill_field(
                 page, self.selectors.reimbursement_category, category, "category", filled, missing
             )
+        if "category" not in filled:
+            return await self._option_not_found(
+                page, prefix="reimbursement", level="category", wanted=category, filled=filled,
+                warnings=warnings, known=REIMBURSEMENT_ENTRY_CATEGORIES,
+            )
 
+        known_sub = REIMBURSEMENT_MEDICAL_SUBCATEGORIES if category == REIMBURSEMENT_ENTRY_CATEGORIES[0] else None
         if subcategory:
             if await self._click_visible_text(page, subcategory):
                 filled["subcategory"] = subcategory
             else:
-                missing.append("subcategory")
+                return await self._option_not_found(
+                    page, prefix="reimbursement", level="subcategory", wanted=subcategory, filled=filled,
+                    warnings=warnings, known=known_sub,
+                )
 
         # Subtopic navigates to /universalRequest/{group}/{topic}/{form}: wait for the form.
         await self._wait_visible(page, self.selectors.reimbursement_notes, 10_000)
+        if via_picker and not subcategory:
+            form_fields = (
+                self.selectors.reimbursement_notes
+                + self.selectors.reimbursement_amount
+                + self.selectors.reimbursement_file_input
+            )
+            if await self._first_visible(page, form_fields) is None:
+                return await self._option_not_found(
+                    page, prefix="reimbursement", level="subcategory_required", wanted=category,
+                    filled=filled, warnings=warnings, known=known_sub,
+                )
 
         # Try filling dedicated amount/date inputs if the selected sub-flow exposes them
         amount_missing: list[str] = []
@@ -1570,12 +1811,20 @@ class ShikumBrowserManager:
             await self._fill_field(
                 page, self.selectors.inquiry_category, category, "category", filled, missing
             )
+        if "category" not in filled:
+            return await self._option_not_found(
+                page, prefix="inquiry", level="category", wanted=category, filled=filled,
+                warnings=warnings, known=tuple(UNIVERSAL_REQUEST_TAXONOMY),
+            )
 
         if subcategory:
             if await self._click_visible_text(page, subcategory):
                 filled["subcategory"] = subcategory
             else:
-                missing.append("subcategory")
+                return await self._option_not_found(
+                    page, prefix="inquiry", level="subcategory", wanted=subcategory, filled=filled,
+                    warnings=warnings, known=UNIVERSAL_REQUEST_TAXONOMY.get(category),
+                )
 
         # The live topic list is a flat set of subtopic buttons; either click opens the form.
         if filled.get("subcategory") or (not subcategory and filled.get("category")):
@@ -1905,29 +2154,34 @@ class ShikumBrowserManager:
 
         snap_file = self._snapshot_path()
         had_snapshot = snap_file.exists()
-        previous: dict[str, str] = {}
+        previous: dict[str, dict[str, str]] = {}
         if had_snapshot:
             try:
-                previous = json.loads(snap_file.read_text(encoding="utf-8"))
+                previous = load_inquiry_snapshot(json.loads(snap_file.read_text(encoding="utf-8")))
             except Exception:
                 previous = {}
 
-        current_map: dict[str, str] = {}
+        current_items: dict[str, dict[str, str]] = {}
         new_inquiries: list[dict[str, str]] = []
         status_changes: list[dict[str, str]] = []
+        number_assigned: list[dict[str, str]] = []
+        used: set[str] = set()
 
-        for item in inquiries:
-            key = item["request_number"] or item["title"]
-            current_map[key] = item["status"]
-            if key not in previous:
+        # Numbered inquiries first, so an exact number match wins over a topic match.
+        for item in sorted(inquiries, key=lambda it: not it["request_number"]):
+            current_items[inquiry_key(item)] = {
+                k: item.get(k, "") for k in ("request_number", "title", "subcategory", "last_update", "status")
+            }
+            match = match_previous_inquiry(item, previous, used)
+            if match is None:
                 new_inquiries.append(item)
-            elif previous[key] != item["status"]:
-                status_changes.append(
-                    {
-                        **item,
-                        "previous_status": previous[key],
-                    }
-                )
+                continue
+            used.add(match)
+            before = previous[match]
+            if item["request_number"] and not before.get("request_number"):
+                number_assigned.append({**item, "previous_key": "(no number yet)"})
+            if before.get("status") != item["status"]:
+                status_changes.append({**item, "previous_status": before.get("status", "")})
 
         warnings: list[str] = []
         if list_state == "not_detected" or (list_state == "rows" and not inquiries):
@@ -1954,7 +2208,7 @@ class ShikumBrowserManager:
                 "disclaimer": DISCLAIMER_HE,
             }
 
-        write_private(snap_file, json.dumps(current_map, ensure_ascii=False, indent=2))
+        write_private(snap_file, json.dumps({"version": 2, "items": current_items}, ensure_ascii=False, indent=2))
 
         return {
             "read_only": True,
@@ -1964,9 +2218,181 @@ class ShikumBrowserManager:
             "total_inquiries": len(inquiries),
             "new_inquiries": new_inquiries,
             "status_changes": status_changes,
+            "number_assigned": number_assigned,
             "all_inquiries": inquiries,
             "list_state": list_state,
             "first_run": not had_snapshot,
+            "disclaimer": DISCLAIMER_HE,
+        }
+
+    def _threads_path(self) -> Path:
+        ensure_private_dir(self.state_dir)
+        return self.state_dir / "inquiry_threads.json"
+
+    async def read_inquiry_messages(
+        self, request_number: str = "", only_new: bool = False, limit: int = 20
+    ) -> dict[str, Any]:
+        """Read-only: open each /applies inquiry and return its newest message.
+
+        Each inquiry is an MUI accordion; its header (button.MuiAccordionSummary-root) is
+        clicked only to expand it, and the thread inside is read (oldest message last). The
+        thread is redacted and fingerprinted, and compared with the previous run, so
+        has_new_message says reliably whether something was posted since the last read.
+        """
+        page = await self._ensure_context()
+        await page.goto(APPLIES_URL, wait_until="domcontentloaded", timeout=30_000)
+        if await self._is_on_login_page(page):
+            return {
+                "read_only": True,
+                "authenticated": False,
+                "status": "login_required",
+                "message": "יש להתחבר תחילה לאזור האישי באמצעות ensure_shikum_session().",
+                "disclaimer": DISCLAIMER_HE,
+            }
+
+        sel = self.selectors
+        accordions = None
+        waited = 0
+        while waited <= 20_000:
+            for cand in sel.applies_accordion:
+                loc = page.locator(cand)
+                try:
+                    if int(await loc.count()) > 0:
+                        accordions = loc
+                        break
+                except Exception:
+                    continue
+            if accordions is not None:
+                break
+            if await self._first_visible(page, sel.applies_empty_indicators) is not None:
+                return {
+                    "read_only": True,
+                    "authenticated": True,
+                    "list_state": "empty",
+                    "inquiries": [],
+                    "disclaimer": DISCLAIMER_HE,
+                }
+            await page.wait_for_timeout(1000)
+            waited += 1000
+        if accordions is None:
+            return {
+                "read_only": True,
+                "authenticated": True,
+                "list_state": "not_detected",
+                "inquiries": [],
+                "warnings": ["רשימת הפניות לא זוהתה בעמוד. הרץ check_portal_selectors על /applies."],
+                "screenshot_path": await self._save_screenshot(page, "applies_threads_not_detected", scope="full"),
+                "disclaimer": DISCLAIMER_HE,
+            }
+
+        threads_file = self._threads_path()
+        first_run = not threads_file.exists()
+        try:
+            state: dict[str, Any] = json.loads(threads_file.read_text(encoding="utf-8")) if not first_run else {}
+        except Exception:
+            state = {}
+        wanted = re.sub(r"\s", "", request_number or "")
+        limit = max(1, min(int(limit), 100))
+
+        results: list[dict[str, Any]] = []
+        touched: set[str] = set()  # state keys already rewritten in this run
+        total = int(await accordions.count())
+        for i in range(min(total, 200)):
+            if len(results) >= limit:
+                break
+            acc = accordions.nth(i)
+            summary = None
+            for cand in sel.applies_accordion_summary:
+                loc = acc.locator(cand).first
+                try:
+                    if int(await loc.count()) > 0:
+                        summary = loc
+                        break
+                except Exception:
+                    continue
+            if summary is None:
+                continue
+            summary_text = str(await summary.inner_text())
+            if wanted and wanted not in re.sub(r"\s", "", summary_text):
+                continue
+            parsed = self._parse_applies_row_text(summary_text) or {
+                "request_number": "",
+                "title": redact_text(summary_text).redacted_text.strip().splitlines()[0][:120] if summary_text.strip() else "",
+                "subcategory": "",
+                "last_update": "",
+                "status": "",
+            }
+
+            # Expand (read-only). Never a submit control.
+            try:
+                expanded = await summary.get_attribute("aria-expanded")
+            except Exception:
+                expanded = None
+            if expanded != "true":
+                info = await self._inspect_element(summary)
+                if info.get("type") == "submit":
+                    continue
+                await summary.click()
+                await page.wait_for_timeout(800)
+
+            details_text = ""
+            for cand in sel.applies_accordion_details:
+                loc = acc.locator(cand).first
+                try:
+                    if int(await loc.count()) > 0:
+                        details_text = str(await loc.inner_text())
+                        if details_text.strip():
+                            break
+                except Exception:
+                    continue
+            if not details_text.strip():
+                whole = str(await acc.inner_text())
+                details_text = whole.replace(summary_text, "", 1) if summary_text and summary_text in whole else whole
+
+            safe = redact_text(details_text).redacted_text.strip()
+            messages = split_thread_messages(safe)
+            key = inquiry_key(parsed)
+            digest = hashlib.sha256(safe.encode("utf-8")).hexdigest()
+            before = state.get(key)
+            if before is None:
+                # A number may have been assigned (or the date moved) since the last read:
+                # match by topic + sub-topic (+ date), as check_inquiry_updates does.
+                prev_items = {k: v.get("item", {}) for k, v in state.items() if isinstance(v, dict)}
+                match = match_previous_inquiry(parsed, prev_items, touched)
+                before = state.get(match) if match else None
+                if match:
+                    state.pop(match, None)
+            has_new = before is None or before.get("thread_hash") != digest
+            touched.add(key)
+            state[key] = {
+                "thread_hash": digest,
+                "message_count": len(messages),
+                "item": {k: parsed.get(k, "") for k in ("request_number", "title", "subcategory", "last_update", "status")},
+                "read_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            if only_new and not has_new:
+                continue
+            newest = messages[0] if messages else ""
+            results.append(
+                {
+                    **parsed,
+                    "has_new_message": has_new,
+                    "message_count": len(messages),
+                    "previous_message_count": (before or {}).get("message_count"),
+                    "newest_message": newest[:1500],
+                    "newest_message_truncated": len(newest) > 1500,
+                }
+            )
+
+        write_private(threads_file, json.dumps(state, ensure_ascii=False, indent=2))
+        return {
+            "read_only": True,
+            "authenticated": True,
+            "list_state": "rows",
+            "first_run": first_run,
+            "inquiries_on_page": total,
+            "inquiries": results,
+            "new_message_count": sum(1 for r in results if r["has_new_message"]),
             "disclaimer": DISCLAIMER_HE,
         }
 
