@@ -284,7 +284,8 @@ def test_agent_email_mode_describes_the_mail_and_rate_limits(tmp_path: Path, log
             assert out["email"]["from"] == OTP_EMAIL_SENDER
             assert out["email"]["subject_starts_with"].startswith("אגף שיקום - קוד אימות")
             assert out["email"]["received_after"] == out["code_requested_at"]
-            assert "do not request another code more than once" in out["agent_instructions"]
+            assert "do not request another code" in out["agent_instructions"]
+            assert "ask_account_holder" in out["agent_instructions"] and out["ask_account_holder"]
         else:
             assert out["status"] == "otp_rate_limited" and out["retry_after_seconds"] > 0
             assert "code_requested" not in json.dumps(out)
@@ -338,7 +339,7 @@ def test_init_interactive_saves_and_never_echoes_id(tmp_path: Path, monkeypatch,
     monkeypatch.setenv("SHIKUM_CREDENTIALS_FILE", str(cred))
     inbox = tmp_path / "inbox"
     answers = iter([
-        "email", "manual", "file", "confirm_each", str(inbox), "", "", "", "",  # through history
+        "email", "manual", "file", "confirm_each", str(inbox), "", "", "", "", "",  # through history
         "no",  # not a container
         "yes", "yes",  # notify
         "me@example.com",
@@ -360,7 +361,7 @@ def test_init_rejects_bad_id_and_saves_nothing(tmp_path: Path, monkeypatch, caps
     for key in ("SHIKUM_ID_NUMBER", "SHIKUM_LOGIN_EMAIL"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("SHIKUM_CREDENTIALS_FILE", str(tmp_path / "c.json"))
-    answers = iter(["phone", "manual", "file", "", "", "", "", "", "", "no", "yes", "yes", "0501234567"])
+    answers = iter(["phone", "manual", "file", "", "", "", "", "", "", "", "no", "yes", "yes", "0501234567"])
     rc = run_init(build_parser().parse_args(["init"]), reader=lambda _p: next(answers), secret=lambda _p: "123456789")
     assert rc == 1
     assert not config_path().exists() and not (tmp_path / "c.json").exists()

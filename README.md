@@ -23,7 +23,7 @@
 5. **הפרדת טפסי GovForms ומערכות חיצוניות:**
    - פעולות המפנות לטפסי `govforms.gov.il`, `myvisit.com` ו-`recognition.mod.gov.il` מזוהות דרך `lookup_portal_action` ומוצגות כקישורים רשמיים ישירים במקום לנסות למלא אותן כטופסי React.
 
-## כלים (22 MCP Tools)
+## כלים (23 MCP Tools)
 | כלי | מצב | תיאור |
 |---|---|---|
 | `get_shikum_settings` | הגדרות | ההגדרות הנוכחיות, האם נדרשת הגדרה ראשונה, שאלות ההגדרה ובדיקות תקינות מהירות. |
@@ -39,7 +39,8 @@
 | `prepare_inquiry_draft` | Draft-Only | מילוי טיוטת פנייה ב-`/universalRequest/3` (נושא, תת-נושא, `#request-note` וצירוף קבצים) — עצירה לפני `שליחת הבקשה`. |
 | `prepare_add_child_draft` | Draft-Only + No-ID | פתיחת `/requests/update-personal-details/8/18`, מילוי שם/תאריך לידה/מין בלבד והשארת שדה `תעודת זהות` ריק להזנה ידנית. |
 | `check_daycare_eligibility_prereq` | Read-Only (Zero-PHI) | בדיקה יזומה לפני הגשת `החזר מעון/צהרון/קייטנה/פנימייה` האם רשומים ילדים בפרופיל (בוליאני/כמות בלבד, ללא שמות/ת"ז). |
-| `check_inquiry_updates` | Read-Only | סריקת `/applies`, מיסוך PII, השוואה ל-`.shikum_state/applies_snapshot.json` ודיווח על פניות חדשות או שינויי סטטוס בלבד. |
+| `check_inquiry_updates` | Read-Only | סריקת `/applies`, מיסוך PII, השוואה ל-`.shikum_state/applies_snapshot.json` ודיווח על פניות חדשות, שינויי סטטוס ופניות שקיבלו מספר (`number_assigned`, לפי נושא + תאריך כשעוד אין מספר). |
+| `read_inquiry_messages` | Read-Only | פתיחת כל פנייה ב-`/applies` (הרחבה בלבד) והחזרת ההודעה החדשה ביותר, עם `has_new_message` לעומת הקריאה הקודמת. |
 | `list_request_taxonomy` | מקומי (Offline) | חיפוש וצפייה בכל 13 הנושאים ו-~110 תתי-הנושאים של `/universalRequest/3` וקטגוריות ההחזר. |
 | `lookup_portal_action` | מקומי (Offline) | ניתוב פעולה לכתובת המדויקת ב-`myshikum.mod.gov.il` או לזיהוי טופס חיצוני (`govforms.gov.il` / `myvisit.com` / `recognition.mod.gov.il`). |
 | `search_public_rights` | מקומי (Offline) | חיפוש בכל האתר הפומבי לפי פסקאות: קטע רלוונטי, טקסט מלא של הפסקה וקישור רשמי. |
@@ -95,6 +96,7 @@ shikum-mcp purge     # מחיקת פרופיל הדפדפן, צילומי מסך
 | `max_file_mb` | `SHIKUM_MAX_FILE_MB` | `10` | עד 50 |
 | `screenshot_retention_hours` | `SHIKUM_SCREENSHOT_RETENTION_HOURS` | `24` | `0` = לא למחוק |
 | `redact_screenshots` | `SHIKUM_REDACT_SCREENSHOTS` | `true` | |
+| `screenshot_scope` | `SHIKUM_SCREENSHOT_SCOPE` | `form` | `form` (רק אזור הטופס, בלי כותרת ותפריט) / `full` |
 | `history_retention_days` | `SHIKUM_HISTORY_RETENTION_DAYS` | `365` | `0` = לתמיד |
 | `headless` | `SHIKUM_HEADLESS` | `false` | |
 | `chromium_path` | `SHIKUM_CHROMIUM_PATH` | | נתיב ל-Chromium של המערכת כאשר `playwright install chromium` חסום |
@@ -102,13 +104,18 @@ shikum-mcp purge     # מחיקת פרופיל הדפדפן, צילומי מסך
 | `proxy` | `SHIKUM_PROXY` | (נקרא מ-`HTTPS_PROXY`) | `http://user:pass@proxy:3128`; שם המשתמש והסיסמה מועברים בנפרד כי Chromium מתעלם מהם בכתובת. `none` מבטל |
 | `ignore_https_errors` | `SHIKUM_IGNORE_HTTPS_ERRORS` | `false` | רק כשהפרוקסי חותם מחדש את TLS |
 
-משתנה סביבה גובר על קובץ התצורה. `SHIKUM_AUTO_SUBMIT=0` מכבה שליחה בכל מקרה. פרטי התחברות אפשר גם להגדיר במשתנים `SHIKUM_ID_NUMBER`, `SHIKUM_LOGIN_PHONE` / `SHIKUM_LOGIN_EMAIL`, `SHIKUM_LOGIN_METHOD`.
+משתנה סביבה גובר על קובץ התצורה. אם קובץ התצורה לא נמצא, `doctor`, `show`, תחילת השרת ו-`ensure_shikum_session` / `get_shikum_settings` / כלי השליחה מחזירים אזהרה (`config_warning`) במקום לעבור בשקט לברירות המחדל. `SHIKUM_AUTO_SUBMIT=0` מכבה שליחה בכל מקרה. פרטי התחברות אפשר גם להגדיר במשתנים `SHIKUM_ID_NUMBER`, `SHIKUM_LOGIN_PHONE` / `SHIKUM_LOGIN_EMAIL`, `SHIKUM_LOGIN_METHOD`.
 
 ### קוד ההתחברות: ידני או מהמייל
 - **`manual` (ברירת מחדל, מומלץ):** `ensure_shikum_session` מחזיר `otp_required`, והסוכן שואל אותך מה הקוד. הסוכן לא מחפש בתיבת המייל, גם אם יש לו גישה.
 - **סיכון השתלטות:** מי שיכול גם להפעיל את `ensure_shikum_session` וגם לקרוא את המייל או ה-SMS שלך יכול להתחבר לאזור האישי בשמך. לכן ברירת המחדל היא קוד ידני, יש מגבלה של 3 בקשות קוד ב-10 דקות (2 במצב `agent_email`), ומעבר ל-`agent_email` אפשרי רק במסוף.
 - **`agent_email` (אופציונלי):** רק כשהקוד נשלח למייל ולסוכן כבר יש גישה לתיבה שלך. `otp_required` כולל את השולח (`shemesh_preprod@mod.gov.il`), תחילת הנושא, ושעת הבקשה. הסוכן קורא רק את המייל החדש ביותר מהשולח הזה שהגיע אחרי הבקשה, לוקח רק את הספרות, לא מעביר ולא שומר את המייל, ואם לא הגיע מייל תוך כ-2 דקות הוא עוצר ומודיע לך. לכל היותר 2 בקשות קוד ב-10 דקות (`otp_rate_limited`). הסיכון: הסוכן יכול להתחבר לאזור האישי בלי שתדע.
-- לשרת עצמו אין גישה למייל ואין בו פרטי מייל. דוגמה נפרדת לקריאת הקוד מ-Gmail בהרשאת קריאה בלבד: [`examples/gmail_otp_reader.py`](./examples/gmail_otp_reader.py).
+- לשרת עצמו אין גישה למייל ואין בו פרטי מייל. שתי דוגמאות נפרדות לקריאת הקוד, שמדפיסות רק את הספרות:
+  - [`examples/imap_otp_reader.py`](./examples/imap_otp_reader.py): כל תיבת מייל עם IMAP וסיסמת אפליקציה, ספרייה סטנדרטית בלבד. הכי פשוט להגדרה, גם בקונטיינר.
+  - [`examples/gmail_otp_reader.py`](./examples/gmail_otp_reader.py): Gmail API בהרשאת קריאה בלבד (דורש פרויקט ב-Google Cloud).
+- **הקוד בצ'אט:** בכל `otp_required` יש הודעה מוכנה לבעל החשבון (`ask_account_holder`, ובאנגלית `ask_account_holder_en`) עם היעד המוסתר, מספר הספרות ושעת התפוגה. `submit_login_otp` מקבל את התשובה כמו שהיא ("הקוד הוא 1234"). קוד שהגיע אחרי 5 דקות מחזיר `otp_expired`.
+- האתר מגביל לכ-3 קודים ב-10 דקות. אחרי `otp_rate_limited` מחכים כ-7 דקות. לא קוראים שוב ל-`ensure_shikum_session` בזמן ההמתנה לקוד.
+- מדריך באנגלית לסוכן אישי שרץ בלי השגחה (קונטיינר, קוד מהמייל או מהצ'אט, טופס ההחזר, קריאת פניות): [`docs/unattended-agents.md`](./docs/unattended-agents.md).
 
 זרימה לעוזר אישי (`confirm_each`): העוזר מקבל קבלה ושומר אותה בתיקיית הקבצים ← `parse_receipt` ← `submit_reimbursement` (מילוי, צילום מסך, `confirmation_token`) ← אישור בעל החשבון ← `submit_reimbursement(..., confirm=True, confirmation_token=...)`. אם מוחזר `login_required` עם `otp_required`, העוזר משיג את הקוד לפי `otp_mode`, קורא ל-`submit_login_otp` ומריץ שוב.
 
@@ -120,6 +127,10 @@ export SHIKUM_HEADLESS=1 SHIKUM_NO_SANDBOX=1 SHIKUM_CHROMIUM_PATH=/usr/bin/chrom
 # אם הפרוקסי דורש הזדהות: HTTPS_PROXY נקרא אוטומטית, או SHIKUM_PROXY=http://user:pass@host:port
 # אם הפרוקסי חותם מחדש את TLS:
 export SHIKUM_IGNORE_HTTPS_ERRORS=1
+```
+כשה-HOME בקונטיינר לא נשמר בין הפעלות, `~/.config` נמחק וההגדרות חוזרות לברירות המחדל. שמור את התצורה בנתיב קבוע:
+```bash
+export SHIKUM_CONFIG_FILE=/data/shikum/config.json SHIKUM_CREDENTIALS_FILE=/data/shikum/credentials.json SHIKUM_DATA_DIR=/data/shikum/state
 ```
 מסך הקוד במייל מציג ארבע תיבות ספרה (`#otp1`..`#otp4`); `submit_login_otp` ממלא ספרה בכל תיבה ולוחץ על "המשך" (`#continue-valid-button`).
 
